@@ -18,10 +18,38 @@ import java.util.Locale
  * 才算对上；两边都有数字且不一样（如 4 对 8）就按不同台处理。
  * 顶层函数方便单元测试直接调用。
  */
+/**
+ * 繁简对照只收频道名里常见的字：节目单补充源给的是港澳写法
+ * （鳳凰衛視中文台、鳳凰衛視資訊台），直播源写简体短名
+ * （凤凰中文、凤凰资讯）；不先折成简体，id 明明对上了也会被
+ * 名字复核误拒。这里只做字形折叠，不做语义放宽，海南/湖南、
+ * 4K/8K 的拦截仍靠后面的严格相等与数字串检查。
+ */
+private val TRADITIONAL_TO_SIMPLIFIED = mapOf(
+    '鳳' to '凤', '衛' to '卫', '視' to '视', '資' to '资', '訊' to '讯',
+    '臺' to '台', '廣' to '广', '東' to '东', '華' to '华', '國' to '国',
+    '際' to '际', '樂' to '乐', '龍' to '龙', '門' to '门', '開' to '开',
+    '關' to '关', '兒' to '儿', '戲' to '戏', '劇' to '剧', '綜' to '综',
+    '藝' to '艺', '頻' to '频', '電' to '电', '體' to '体', '欄' to '栏',
+    '聽' to '听',
+)
+
 internal fun isSameEpgChannelName(m3uName: String, epgName: String): Boolean {
-    fun normalized(name: String): String =
-        name.lowercase(Locale.ROOT)
+    fun normalized(name: String): String {
+        var value = name.lowercase(Locale.ROOT)
+            .map { TRADITIONAL_TO_SIMPLIFIED[it] ?: it }
+            .joinToString("")
             .filterNot { it.isDigit() || it.isWhitespace() || it == '-' || it == '+' }
+        // 英文台名与中文台名互认这一处：BBC News 对 BBC 新闻。
+        // 只把 news 折成新闻，不删词，避免 CCTV 与 CCTV新闻 被误认。
+        value = value.replace("news", "新闻")
+        // “卫视”和词尾的“台”只是频道全称的通用后缀：凤凰卫视
+        // 中文台与凤凰中文是同一个台；去掉后核心名仍须严格相等，
+        // 海南/湖南这类核心名不同的仍会被拦住。
+        value = value.replace("卫视", "")
+        while (value.endsWith("台")) value = value.dropLast(1)
+        return value
+    }
     val first = normalized(m3uName)
     val second = normalized(epgName)
     if (first.isEmpty() || first != second) return false

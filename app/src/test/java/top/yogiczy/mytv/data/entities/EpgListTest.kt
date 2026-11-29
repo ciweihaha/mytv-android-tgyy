@@ -112,6 +112,39 @@ class EpgListTest {
     }
 
     @Test
+    fun `id fallback accepts hong kong display names for phoenix and bbc`() {
+        // 2026-11-28 节目单补充源给凤凰/BBC 的显示名是港澳写法
+        // （鳳凰衛視中文台、鳳凰衛視資訊台、BBC News），直播源写
+        // 简体短名（凤凰中文、凤凰资讯、BBC 新闻）。id 已对上时，
+        // 名字复核要认繁简、卫视/台后缀与 News/新闻，否则补充的
+        // 节目单在界面上仍显示无节目。
+        val epgList = EpgList(
+            listOf(
+                liveEpg("鳳凰衛視中文台", "fhzx"),
+                liveEpg("鳳凰衛視資訊台", "fhzixun"),
+                liveEpg("BBC News", "bbc"),
+            ),
+        )
+
+        assertEquals(
+            "鳳凰衛視中文台",
+            epgList.epgFor(Iptv(name = "凤凰中文", channelName = "凤凰中文", tvgId = "fhzx"))?.channel,
+        )
+        assertEquals(
+            "鳳凰衛視資訊台",
+            epgList.epgFor(Iptv(name = "凤凰资讯", channelName = "凤凰资讯", tvgId = "fhzixun"))?.channel,
+        )
+        assertEquals(
+            "BBC News",
+            epgList.epgFor(Iptv(name = "BBC 新闻", channelName = "BBC 新闻", tvgId = "bbc"))?.channel,
+        )
+        // 核心名不同仍不认：中文台的节目单不能贴到资讯台上。
+        assertNull(
+            epgList.epgFor(Iptv(name = "凤凰资讯", channelName = "凤凰资讯", tvgId = "fhzx")),
+        )
+    }
+
+    @Test
     fun `id match still rejected when display-name differs from tvg-id`() {
         // 复核新接受“显示名 == tvg-id”那档，不能把原来拦错台的
         // 口子撕开：显示名是别的台名、id 碰巧对上时仍拒绝；这里
@@ -532,6 +565,10 @@ class EpgListTest {
         assertTrue(isSameEpgChannelName("CCTV体育赛事", "CCTV-5+ 体育赛事"))
         assertTrue(isSameEpgChannelName("CCTV8K超高清", "CCTV-8K 超高清"))
         assertTrue(isSameEpgChannelName("湖南卫视", "湖南卫视"))
+        assertTrue(isSameEpgChannelName("凤凰中文", "鳳凰衛視中文台"))
+        assertTrue(isSameEpgChannelName("凤凰资讯", "鳳凰衛視資訊台"))
+        assertTrue(isSameEpgChannelName("BBC 新闻", "BBC News"))
+        assertFalse(isSameEpgChannelName("凤凰资讯", "鳳凰衛視中文台"))
         assertFalse(isSameEpgChannelName("海南卫视", "湖南卫视备"))
         assertFalse(isSameEpgChannelName("CCTV综合", "CCTV财经"))
         assertFalse(isSameEpgChannelName("1", "2"))
