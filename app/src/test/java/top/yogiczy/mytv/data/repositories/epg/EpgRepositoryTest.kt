@@ -423,6 +423,8 @@ class EpgRepositoryTest {
               <programme start="20260230080000 +0800" stop="20260230090000 +0800" channel="cctv1"><title>不存在的日期</title></programme>
               <programme start="20261113080000 +0800" stop="20261301090000 +0800" channel="cctv1"><title>不存在的月份</title></programme>
               <programme start="20261112240000 +0800" stop="20261113010000 +0800" channel="cctv1"><title>不存在的钟点</title></programme>
+              <programme start="20261113080000 +0800junk" stop="20261113090000 +0800" channel="cctv1"><title>时间尾巴有垃圾</title></programme>
+              <programme start="20261113080000XYZ" stop="20261113090000 +0800" channel="cctv1"><title>时区写法不认识</title></programme>
             </tv>
         """.trimIndent()
 

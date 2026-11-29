@@ -19,6 +19,7 @@ import top.yogiczy.mytv.data.utils.buildGetRequest
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import top.yogiczy.mytv.utils.Logger
 import java.io.StringReader
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -137,12 +138,13 @@ internal fun parseEpgTimeFallback(time: String): Long {
     // 应该解析失败记 0、由调用方按无效节目过滤（见壳 830 轮同款毛病）
     val formats = epgTimeFallbackFormats.get() ?: return 0
     for (format in formats) {
-        try {
-            val parsed = format.parse(trimmed)
-            if (parsed != null) return parsed.time
-        } catch (_: Exception) {
-            // 换下一种写法再试
-        }
+        // SimpleDateFormat.parse 只要求开头能解析，尾巴有垃圾也照样
+        // 返回（20261112080000XYZ 会被无时区档按本地时间认走、
+        // +0800junk 会被时区档认走）；用 ParsePosition 卡住整串
+        // 必须全部消费完，尾巴对不上就换下一档，全失败记 0
+        val pos = ParsePosition(0)
+        val parsed = format.parse(trimmed, pos)
+        if (parsed != null && pos.index == trimmed.length) return parsed.time
     }
     return 0
 }
@@ -251,13 +253,13 @@ class EpgRepository : FileCacheRepository("epg.json") {
 
         fun parseTime(time: String?): Long {
             if (time == null || time.length < 14) return 0
-            return try {
-                timeFormat.parse(time)?.time ?: 0
-            } catch (_: Exception) {
-                // 单条时间格式异常时走兜底解析（贴时区/冒号时区/无时区），
-                // 全失败才记 0，而不是让整个节目单解析失败
-                parseEpgTimeFallback(time)
-            }
+            // 主解析也要整串消费完：SimpleDateFormat.parse 会忽略尾部
+            // 垃圾（+0800junk 也能解析成功），尾巴对不上就走兜底，
+            // 兜底同样整串卡住后才记 0
+            val pos = ParsePosition(0)
+            val parsed = timeFormat.parse(time, pos)
+            if (parsed != null && pos.index == time.length) return parsed.time
+            return parseEpgTimeFallback(time)
         }
 
         // 频道名与节目列表分开累积：原先每次追加节目都用 `programmes + listOf(...)`

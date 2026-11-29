@@ -82,6 +82,16 @@ class EpgTimeTest {
     }
 
     @Test
+    fun `trailing garbage after a valid time returns zero`() {
+        // SimpleDateFormat.parse 只要求开头能解析：+0800junk、XYZ 这类
+        // 尾巴会被它忽略、照样返回一个时间；整串没消费完就不算解析
+        // 成功，记 0 由调用方按无效节目过滤
+        assertEquals(0L, parseEpgTimeFallback("20261112080000+0800junk"))
+        assertEquals(0L, parseEpgTimeFallback("20261112080000 +08:00junk"))
+        assertEquals(0L, parseEpgTimeFallback("20261112080000XYZ"))
+    }
+
+    @Test
     fun `repeated fallback calls return the same instant`() {
         // 兜底格式器改成按线程复用后：同一线程反复调同一输入，结果必
         // 须和第一次一字不变——SimpleDateFormat 复用时若带了可变状态，

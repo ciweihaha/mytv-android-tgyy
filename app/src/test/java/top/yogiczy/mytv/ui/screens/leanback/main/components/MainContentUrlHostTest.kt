@@ -27,6 +27,16 @@ class MainContentUrlHostTest {
     }
 
     @Test
+    fun `没有路径时参数和锚点不算域名`() {
+        // http://host?token=… 这类地址没有路径段：参数不是域名，
+        // 不能记进可播放记忆（既存 token，同一台换个 token 也认不出）
+        assertEquals("example.com", getUrlHost("http://example.com?token=abc"))
+        assertEquals("example.com:8080", getUrlHost("https://example.com:8080#live"))
+        assertEquals("192.168.1.1:8080", getUrlHost("192.168.1.1:8080?token=abc"))
+        assertEquals("example.com", getUrlHost("http://user:pass@example.com?token=abc"))
+    }
+
+    @Test
     fun `带账号密码的地址只取 @ 之后的域名`() {
         // 部分源用 http://user:pass@host/ 这种带鉴权的地址：@ 之前是账号密码，
         // 不能当成域名记进可播放记忆——既会把密码存进设置，也让同一台换个
