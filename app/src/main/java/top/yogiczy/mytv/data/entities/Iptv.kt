@@ -3,6 +3,28 @@ package top.yogiczy.mytv.data.entities
 import androidx.compose.runtime.Immutable
 
 /**
+ * Lazy 列表里频道条目的唯一键：按全部字段做带长度前缀的编码。
+ * 经典面板的收藏列表会跨分组收集频道，同一显示名、不同播放地址
+ * 的频道会被同时保留；只用 name 作键会撞键并让列表崩掉。长度
+ * 前缀也避免字段或地址里出现分隔符时拼出同一串键。
+ */
+internal fun iptvLazyKey(iptv: Iptv): String = buildString {
+    fun part(value: String) {
+        append(value.length)
+        append(':')
+        append(value)
+        append('|')
+    }
+
+    part(iptv.name)
+    part(iptv.channelName)
+    part(iptv.tvgId)
+    append(iptv.urlList.size)
+    append('|')
+    iptv.urlList.forEach(::part)
+}
+
+/**
  * 直播源
  */
 @Immutable

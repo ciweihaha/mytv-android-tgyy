@@ -35,6 +35,7 @@ import top.yogiczy.mytv.data.entities.Epg.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvList
+import top.yogiczy.mytv.data.entities.iptvLazyKey
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
@@ -121,16 +122,14 @@ fun LeanbackPanelIptvFavoriteList(
             // 地址可能相同（同一条主线路）、其余地址不同——收藏按名
             // 筛完只去重完全相同的条目（favoriteIptvList 的 distinct），
             // 这种“同名同首地址、其余地址不同”的两条都会留下，拼首
-            // 地址会撞键让列表直接崩掉。拼上全部四个字段后，列表里
-            // 任意两条不完全相同的频道 key 一定不同。不能用频道对象
-            // 本身作 key：Lazy 列表保存状态时要把 key 存进 Bundle，
-            // Iptv 不是 Parcelable/Serializable，会抛
+            // 地址会撞键让列表直接崩掉。iptvLazyKey 对全部字段做带
+            // 长度前缀的编码，字段或地址里带分隔符也不会拼出同一串
+            // 键。不能用频道对象本身作 key：Lazy 列表保存状态时要把
+            // key 存进 Bundle，Iptv 不是 Parcelable/Serializable，会抛
             // IllegalArgumentException 直接闪退。
             itemsIndexed(
                 iptvList,
-                key = { _, iptv ->
-                    "${iptv.name}|${iptv.channelName}|${iptv.tvgId}|${iptv.urlList.joinToString("|")}"
-                },
+                key = { _, iptv -> iptvLazyKey(iptv) },
             ) { index, iptv ->
                 LeanbackPanelIptvItem(
                     modifier = if (index < favoriteListSize) {

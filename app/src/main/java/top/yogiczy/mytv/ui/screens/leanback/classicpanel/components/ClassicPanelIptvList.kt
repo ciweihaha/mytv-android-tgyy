@@ -45,6 +45,7 @@ import top.yogiczy.mytv.data.entities.EpgProgrammeCurrent
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvList
+import top.yogiczy.mytv.data.entities.iptvLazyKey
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
 import top.yogiczy.mytv.utils.initialScrollIndex
@@ -116,11 +117,14 @@ fun LeanbackClassicPanelIptvList(
             .width(220.dp)
             .background(MaterialTheme.colorScheme.background.copy(0.8f)),
     ) {
-        // 按频道名（String）设 key：列表缩短时焦点与记住的状态跟着频道
-        // 走。不能用频道对象本身作 key：Lazy 列表保存状态时要把 key
+        // 按频道全部内容设 key：普通分组内频道名唯一，但经典面板的
+        // 收藏列表会跨分组收集频道，同名不同地址的频道会同时保留，
+        // 只用频道名作 key 会撞键崩掉。带长度前缀的完整编码既能让
+        // 焦点与记住的状态跟着频道走，也不会把字段里的分隔符拼错。
+        // 不能用频道对象本身作 key：Lazy 列表保存状态时要把 key
         // 存进 Bundle，Iptv 不是 Parcelable/Serializable，会抛
-        // IllegalArgumentException 直接闪退。同组内频道名唯一。
-        itemsIndexed(iptvList, key = { _, iptv -> iptv.name }) { index, iptv ->
+        // IllegalArgumentException 直接闪退。
+        itemsIndexed(iptvList, key = { _, iptv -> iptvLazyKey(iptv) }) { index, iptv ->
             val isSelected by remember { derivedStateOf { iptv == focusedIptv } }
             val initialFocused by remember {
                 derivedStateOf { !hasFocused && iptv == initialIptv }
