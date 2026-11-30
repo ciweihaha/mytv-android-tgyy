@@ -10,6 +10,16 @@ import top.yogiczy.mytv.utils.nextEnum
 import top.yogiczy.mytv.utils.storedEnumFromValue
 
 /**
+ * 播放器加载超时的旧默认迁移：15 秒是旧默认档，迁移只做一次——
+ * 没迁移过时把存着的 15 秒换成新默认 30 秒；迁移过之后用户主动
+ * 选的 15 秒原样保留。原先每次读都把 15 秒换成 30 秒，设置里
+ * 选到 15 秒也永远生效不了（界面显示 15 秒、播放器用 30 秒，
+ * 重开设置又变回 30 秒）。顶层函数方便单元测试直接调用。
+ */
+internal fun migratedVideoPlayerLoadTimeout(storedMs: Long, migrationDone: Boolean): Long =
+    if (!migrationDone && storedMs == 15_000L) Constants.VIDEO_PLAYER_LOAD_TIMEOUT else storedMs
+
+/**
  * 应用配置存储
  */
 object SP {
@@ -124,6 +134,9 @@ object SP {
 
         /** 播放器 加载超时 */
         VIDEO_PLAYER_LOAD_TIMEOUT,
+
+        /** 播放器 加载超时旧默认是否已迁移 */
+        VIDEO_PLAYER_LOAD_TIMEOUT_MIGRATED,
 
         /** 播放器 画面比例 */
         VIDEO_PLAYER_ASPECT_RATIO,
@@ -296,14 +309,31 @@ object SP {
         set(value) = sp.edit().putString(KEY.VIDEO_PLAYER_USER_AGENT.name, value).apply()
 
     /**
-     * 播放器 加载超时：v2.2.36 起默认 30 秒（原 15 秒）。已装设备若之前
-     * 存过旧默认值 15 秒（设置里没改过、只是默认值被写盘），按新默认
-     * 30 秒算——15 秒是旧默认档，不是用户主动选的值，不算覆盖用户选择。
+     * 播放器 加载超时：v2.2.36 起默认 30 秒（原 15 秒）。旧默认的
+     * 迁移只做一次（见 migratedVideoPlayerLoadTimeout）：没迁移过
+     * 时存着的 15 秒换成 30 秒并记下已迁移；之后用户主动选的
+     * 15 秒原样保留，不再被每次读取换掉。
      */
     var videoPlayerLoadTimeout: Long
-        get() = sp.getLong(KEY.VIDEO_PLAYER_LOAD_TIMEOUT.name, Constants.VIDEO_PLAYER_LOAD_TIMEOUT)
-            .let { if (it == 15_000L) Constants.VIDEO_PLAYER_LOAD_TIMEOUT else it }
-        set(value) = sp.edit().putLong(KEY.VIDEO_PLAYER_LOAD_TIMEOUT.name, value).apply()
+        get() {
+            val stored = sp.getLong(
+                KEY.VIDEO_PLAYER_LOAD_TIMEOUT.name,
+                Constants.VIDEO_PLAYER_LOAD_TIMEOUT,
+            )
+            if (sp.getBoolean(KEY.VIDEO_PLAYER_LOAD_TIMEOUT_MIGRATED.name, false)) {
+                return stored
+            }
+            val migrated = migratedVideoPlayerLoadTimeout(stored, migrationDone = false)
+            sp.edit()
+                .putLong(KEY.VIDEO_PLAYER_LOAD_TIMEOUT.name, migrated)
+                .putBoolean(KEY.VIDEO_PLAYER_LOAD_TIMEOUT_MIGRATED.name, true)
+                .apply()
+            return migrated
+        }
+        set(value) = sp.edit()
+            .putLong(KEY.VIDEO_PLAYER_LOAD_TIMEOUT.name, value)
+            .putBoolean(KEY.VIDEO_PLAYER_LOAD_TIMEOUT_MIGRATED.name, true)
+            .apply()
 
     /** 播放器 画面比例 */
     var videoPlayerAspectRatio: VideoPlayerAspectRatio

@@ -122,10 +122,15 @@ internal fun resolveFreshChannelUrl(
     val scope = groupName?.takeIf { it.isNotBlank() }?.let { name ->
         freshGroupList.firstOrNull { it.name == name }?.iptvList
     } ?: freshGroupList.iptvList
-    val fresh = scope.firstOrNull {
-        it.name == current.name ||
-            (current.channelName.isNotBlank() && it.channelName == current.channelName)
-    } ?: return null
+    // 先按 name 找、找不到再按 channelName 兜底：不能把两个条件
+    // 写成一个 firstOrNull 的或——排在前面的台若只对上 channelName、
+    // 后面另有同名台时，会先拿到前面那台的线，和“先按名找”的
+    // 语义对不上
+    val fresh = scope.firstOrNull { it.name == current.name }
+        ?: scope.firstOrNull {
+            current.channelName.isNotBlank() && it.channelName == current.channelName
+        }
+        ?: return null
     return fresh.urlList.getOrNull(urlIdx)
 }
 
@@ -136,6 +141,20 @@ internal fun resolveFreshChannelUrl(
  */
 internal fun retuneUrl(currentUrl: String, freshUrl: String?): String =
     freshUrl?.takeIf { it.isNotBlank() } ?: currentUrl
+
+/**
+ * 某条线路实际要播的地址：自动重调拿到新地址时只覆盖这一条线的
+ * 播放地址，不把当前频道换成改过 urlList 的副本——频道对象一旦
+ * 变样，分组列表按对象查下标/分组就查不到它，台号会变“–”、上下
+ * 切台会跳到首尾、上次台号还会记成 -1。覆盖表以原频道对象 +
+ * 线路下标为键，原频道在分组列表里的位置一字不动。顶层函数
+ * 方便单元测试直接调用。
+ */
+internal fun playbackUrlFor(
+    iptv: Iptv,
+    urlIdx: Int,
+    freshUrlOverrides: Map<Pair<Iptv, Int>, String>,
+): String? = freshUrlOverrides[iptv to urlIdx] ?: iptv.urlList.getOrNull(urlIdx)
 
 /**
  * 重调前重解析频道地址拿新链接（带超时上限）：重解析是整份直播源
@@ -320,6 +339,13 @@ class LeanbackMainContentState(
     // 尝试再失败就直接显示错误，不循环；播稳（READY）或换台/换线后重置
     private var autoRetuneDone = false
 
+    // 自动重调拿到的新地址：只覆盖对应线路的播放地址（见 playbackUrlFor），
+    // 不改当前频道对象，频道在分组列表里的下标/分组/台号保持不变
+    private val freshUrlOverrides = mutableMapOf<Pair<Iptv, Int>, String>()
+
+    private fun urlFor(iptv: Iptv, urlIdx: Int): String? =
+        playbackUrlFor(iptv, urlIdx, freshUrlOverrides)
+
     private var _isPanelVisible by mutableStateOf(false)
     var isPanelVisible
         get() = _isPanelVisible
@@ -363,7 +389,7 @@ class LeanbackMainContentState(
             // 镜像刷盘（P8），连切台时没播起来的变化仍攒着
             // 空域名不记：没写协议又没内容的地址 getUrlHost 给空串，记进
             // 去后所有空域名的地址都会被当成可播，下次切台优先选到死地址上
-            _currentIptv.urlList.getOrNull(_currentIptvUrlIdx)?.let {
+            urlFor(_currentIptv, _currentIptvUrlIdx)?.let {
                 getUrlHost(it).takeIf { host -> host.isNotEmpty() }?.let { host ->
                     playableHosts().add(host)
                     markPlayableHostsChanged()
@@ -454,7 +480,7 @@ class LeanbackMainContentState(
             // 404 时而 200），一直用旧链接重试 5 次都白试；重新拉
             // 一次直播源再解析，拿到新地址再播。解析不到（拉取失败、
             // 频道没了、超时）就用旧地址重调一次，再失败正常上报、不循环
-            val oldUrl = _currentIptv.urlList.getOrNull(urlIdx).orEmpty()
+            val oldUrl = urlFor(_currentIptv, urlIdx).orEmpty()
             // 当前频道在旧列表里的分组：两个分组里常有同名不同地址的台，
             // 重解析只在同组里找，找不到组名（源改了分组名、或频道已不在
             // 旧列表里）才全表找；iptvGroupIdx 找不到回 -1，组名取 null
@@ -476,12 +502,12 @@ class LeanbackMainContentState(
             if (targetUrl.isNotBlank() && targetUrl != oldUrl &&
                 urlIdx in _currentIptv.urlList.indices
             ) {
-                // 只换地址、不算换台：先把新地址写回当前频道，再走
-                // 原来的重调那条路；这样 isNewChannel 为假，不记最
-                // 近观看，autoRetuneDone 也不重置，不会无限重调
-                _currentIptv = _currentIptv.copy(
-                    urlList = _currentIptv.urlList.toMutableList().also { it[urlIdx] = targetUrl },
-                )
+                // 只换地址、不算换台：新地址只记进覆盖表，再走原来
+                // 的重调那条路；不把当前频道换成改过 urlList 的副本，
+                // 否则分组列表按对象查不到它（台号变“–”、上下切台
+                // 跳首尾、上次台号记 -1）。这样 isNewChannel 为假，
+                // 不记最近观看，autoRetuneDone 也不重置，不会无限重调
+                freshUrlOverrides[iptv to urlIdx] = targetUrl
             }
             changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
         }
@@ -522,7 +548,7 @@ class LeanbackMainContentState(
 
         // 从记忆中删除不可播放的域名：下标按 getOrNull 取，万一下标和
         // 频道对不上就跳过，不越界崩溃；只改内存镜像（P8），攒够次数再刷盘
-        _currentIptv.urlList.getOrNull(failedUrlIdx)?.let {
+        urlFor(_currentIptv, failedUrlIdx)?.let {
             playableHosts().remove(getUrlHost(it))
             markPlayableHostsChanged()
         }
@@ -582,7 +608,7 @@ class LeanbackMainContentState(
             // 仅当旧频道有播放地址时才处理域名记忆（无地址的提示条目没有 urlList[0]）；
             // 下标按 getOrNull 取，万一对不上就跳过，不越界崩溃；
             // 只改内存镜像（P8），攒够次数再刷盘
-            _currentIptv.urlList.getOrNull(_currentIptvUrlIdx)?.let {
+            urlFor(_currentIptv, _currentIptvUrlIdx)?.let {
                 playableHosts().remove(getUrlHost(it))
                 markPlayableHostsChanged()
             }
@@ -611,14 +637,14 @@ class LeanbackMainContentState(
             // 原来每比一条地址就重读一次，一个台有多条备用地址时就重复读好几次；
             // 读内存镜像（P8），不走 SP 的整份复制
             val playableHosts = playableHosts()
-            max(0, _currentIptv.urlList.indexOfFirst {
-                playableHosts.contains(getUrlHost(it))
+            max(0, _currentIptv.urlList.indices.indexOfFirst { idx ->
+                urlFor(_currentIptv, idx)?.let { playableHosts.contains(getUrlHost(it)) } == true
             })
         } else {
             normalizeIptvUrlIdx(urlIdx, _currentIptv.urlList.size)
         }
 
-        val url = iptv.urlList[_currentIptvUrlIdx]
+        val url = urlFor(iptv, _currentIptvUrlIdx) ?: iptv.urlList[_currentIptvUrlIdx]
         log.d("播放${iptv.name}（${_currentIptvUrlIdx + 1}/${_currentIptv.urlList.size}）: $url")
 
         videoPlayerState.prepare(url)

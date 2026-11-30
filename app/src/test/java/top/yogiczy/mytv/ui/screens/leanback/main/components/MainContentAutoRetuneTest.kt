@@ -15,6 +15,7 @@ import org.junit.Test
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvGroupList
+import top.yogiczy.mytv.data.entities.IptvGroupList.Companion.iptvIdx
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackVideoPlayer
 
@@ -270,6 +271,78 @@ class MainContentAutoRetuneTest {
         assertEquals(
             "https://scf.example/new.m3u8",
             resolveFreshChannelUrl(current, 0, fresh),
+        )
+    }
+
+    @Test
+    fun `重解析同名优先于 channelName 兜底`() {
+        val current = Iptv(
+            name = "河南卫视",
+            channelName = "henanws",
+            urlList = listOf("https://old.example/henanws.m3u8"),
+        )
+        val fresh = IptvGroupList(
+            listOf(
+                IptvGroup(
+                    name = "卫视",
+                    iptvList = IptvList(
+                        listOf(
+                            // 排在前面、只对上 channelName 的台不能抢走
+                            // 后面同名台的线：先按 name 找、找不到才兜底
+                            Iptv(
+                                name = "河南卫视高清",
+                                channelName = "henanws",
+                                urlList = listOf("https://x.example/hd.m3u8"),
+                            ),
+                            Iptv(
+                                name = "河南卫视",
+                                channelName = "henanws",
+                                urlList = listOf("https://x.example/sd.m3u8"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            "https://x.example/sd.m3u8",
+            resolveFreshChannelUrl(current, 0, fresh),
+        )
+    }
+
+    @Test
+    fun `重调新地址只覆盖播放地址——频道对象不变、分组下标还在`() {
+        val current = Iptv(
+            name = "河南卫视",
+            channelName = "henanws",
+            urlList = listOf("https://old.example/henanws.m3u8"),
+        )
+        val groupList = IptvGroupList(
+            listOf(
+                IptvGroup(
+                    name = "卫视",
+                    iptvList = IptvList(
+                        listOf(
+                            Iptv(name = "江苏卫视", urlList = listOf("https://x.example/js.m3u8")),
+                            current,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val overrides = mapOf((current to 0) to "https://new.example/henanws.m3u8")
+
+        // 实际播放走新地址，但当前频道仍是分组列表里那个原对象：
+        // 下标/台号/上下切台都按它查，换成改过 urlList 的副本会查不到
+        assertEquals(
+            "https://new.example/henanws.m3u8",
+            playbackUrlFor(current, 0, overrides),
+        )
+        assertEquals(1, groupList.iptvIdx(current))
+        // 没覆盖的线路仍走原地址
+        assertEquals(
+            "https://old.example/henanws.m3u8",
+            playbackUrlFor(current, 0, emptyMap()),
         )
     }
 
