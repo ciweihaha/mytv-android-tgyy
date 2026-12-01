@@ -25,6 +25,7 @@ import top.yogiczy.mytv.utils.Logger
 import top.yogiczy.mytv.utils.progressPercent
 import java.io.File
 import java.net.Inet4Address
+import java.security.SecureRandom
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketException
@@ -35,8 +36,12 @@ import java.net.SocketException
  * 否则返回 401。只读接口（查看设置、日志）不设限。
  * 顶层函数与 HttpServer 对象无关，方便单元测试直接调用。
  */
+// 访问码守着写接口，用密码学安全的随机源生成：Kotlin 的默认随机
+// 不是为这种用途设计的，可预测性没有保证
+private val accessCodeRandom = SecureRandom()
+
 internal fun generateAccessCode(): String =
-    (1..6).joinToString("") { (0..9).random().toString() }
+    (1..6).joinToString("") { accessCodeRandom.nextInt(10).toString() }
 
 internal fun isAuthorizedAccessCode(provided: String?, expected: String): Boolean =
     !provided.isNullOrBlank() && provided == expected
@@ -51,6 +56,24 @@ internal fun isAuthThrottled(
     limit: Int = 5,
     windowMs: Long = 60_000L,
 ): Boolean = failedAttempts.count { now - it < windowMs } >= limit
+
+/**
+ * 上传安装包的大小上限：512 MiB。没有上限时一次超大上传能把电视
+ * 存储写满；正常安装包远小于这个数。设置接口的请求体只有几个
+ * 字段，64 KiB 足够，超了直接拒绝，不让超大请求体占内存。
+ * 顶层函数与 HttpServer 对象无关，方便单元测试直接调用。
+ */
+internal const val MAX_UPLOAD_APK_BYTES: Long = 512L * 1024 * 1024
+
+internal const val MAX_SETTINGS_BODY_BYTES: Long = 64L * 1024
+
+internal fun isUploadSizeExceeded(
+    receivedBytes: Long,
+    maxBytes: Long = MAX_UPLOAD_APK_BYTES,
+): Boolean = receivedBytes > maxBytes
+
+internal fun isRequestBodyTooLarge(contentLength: Long?, maxBytes: Long): Boolean =
+    contentLength != null && contentLength > maxBytes
 
 /**
  * 网页端设置值：空串/空白串保留当前值。optString 已处理缺失字段与 JSON
@@ -285,6 +308,14 @@ object HttpServer : Loggable() {
         // 写接口必须带访问码：局域网内任何设备否则都能悄悄改掉直播源
         if (!checkAuth(request, response)) return
 
+        // 设置请求体只有几个字段：声明的长度超上限直接拒绝，
+        // 不让超大请求体白占内存
+        val contentLength = request.headers["Content-Length"]?.toLongOrNull()
+        if (isRequestBodyTooLarge(contentLength, MAX_SETTINGS_BODY_BYTES)) {
+            wrapResponse(response).code(413).send("request body too large")
+            return
+        }
+
         val body = request.getBody<JSONObjectBody>()
         if (body == null) {
             wrapResponse(response).code(400).send("invalid json body")
@@ -378,8 +409,19 @@ object HttpServer : Loggable() {
         // multipart 的 Content-Length 是整个请求体（含分隔符），只能做近似
         // 进度；取不到或非法时不报百分比
         val contentLength = request.headers["Content-Length"]?.toLongOrNull() ?: -1L
+        // 声明的总长已明显超过上限（含分隔符的宽限）就直接拒绝，
+        // 不必等文件传完；实际写入时再按收到的字节数卡一道
+        if (isRequestBodyTooLarge(
+                contentLength.takeIf { it >= 0 },
+                MAX_UPLOAD_APK_BYTES + 1024 * 1024,
+            )
+        ) {
+            wrapResponse(response).code(413).send("file too large")
+            return
+        }
         var hasReceived = 0L
         var lastProgress = -1
+        var oversized = false
 
         body.setMultipartCallback { part ->
             if (part.isFile) {
@@ -400,6 +442,12 @@ object HttpServer : Loggable() {
                 body.setDataCallback { _, bb ->
                     val byteArray = bb.allByteArray
                     hasReceived += byteArray.size
+                    // 超过上限就不再写盘：没有上限时一次超大上传能把
+                    // 电视存储写满；收完后在 end 回调里统一拒绝
+                    if (isUploadSizeExceeded(hasReceived)) {
+                        oversized = true
+                        return@setDataCallback
+                    }
                     // 分片回调很频繁：只有百分比变化时才弹提示，避免几千次 Toast 刷新
                     val progress = progressPercent(hasReceived, contentLength)
                     if (progress != null && progress != lastProgress) {
@@ -423,6 +471,13 @@ object HttpServer : Loggable() {
                     // 关闭失败不影响后续流程
                 }
                 os = null
+            }
+            // 超上限的上传：删掉这次写的文件、回 413，不安装；
+            // 用了临时文件时上一次的完整包不受影响
+            if (oversized) {
+                (tempApkFile ?: uploadedApkFile).delete()
+                wrapResponse(response).code(413).send("file too large")
+                return@setEndCallback
             }
             // 文件收完才回响应：原先一收到请求就回 "success"，网页端会
             // 提前关掉加载提示，而文件其实还在传；没收到文件内容时回 400

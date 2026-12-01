@@ -50,6 +50,23 @@ class HttpServerAuthTest {
     }
 
     @Test
+    fun `upload size limit is exclusive`() {
+        assertFalse(isUploadSizeExceeded(0))
+        assertFalse(isUploadSizeExceeded(MAX_UPLOAD_APK_BYTES))
+        assertTrue(isUploadSizeExceeded(MAX_UPLOAD_APK_BYTES + 1))
+        assertFalse(isUploadSizeExceeded(100, maxBytes = 100))
+        assertTrue(isUploadSizeExceeded(101, maxBytes = 100))
+    }
+
+    @Test
+    fun `request body limit only rejects declared oversize`() {
+        assertFalse(isRequestBodyTooLarge(null, MAX_SETTINGS_BODY_BYTES))
+        assertFalse(isRequestBodyTooLarge(0, MAX_SETTINGS_BODY_BYTES))
+        assertFalse(isRequestBodyTooLarge(MAX_SETTINGS_BODY_BYTES, MAX_SETTINGS_BODY_BYTES))
+        assertTrue(isRequestBodyTooLarge(MAX_SETTINGS_BODY_BYTES + 1, MAX_SETTINGS_BODY_BYTES))
+    }
+
+    @Test
     fun `attempt exactly at window edge does not count`() {
         val now = 1_000_000L
         // 正好 60 秒前的失败已滑出窗口：5 次也不节流；若 < 写成 <=，这里会误判节流

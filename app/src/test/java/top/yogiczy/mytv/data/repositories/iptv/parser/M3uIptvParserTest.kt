@@ -484,6 +484,53 @@ class M3uIptvParserTest {
     }
 
     @Test
+    fun `directive lines between EXTINF and url do not drop the channel`() = runBlocking {
+        // #EXTVLCOPT / #KODIPROP 等指令行夹在 #EXTINF 与地址之间
+        // （iptv-org 的源里就有）：原先第一个非空行是 # 开头就整条
+        // 丢弃，这类台在列表里凭空消失
+        val data = """
+            #EXTM3U
+            #EXTINF:-1 tvg-name="CCTV-1" group-title="央视",CCTV-1
+            #EXTVLCOPT:http-user-agent=Mozilla/5.0
+            #KODIPROP:inputstream.adaptive.license_type=clearkey
+            http://example.com/cctv1.m3u8
+            #EXTINF:-1 tvg-name="CCTV-5" group-title="央视",CCTV-5
+
+            #EXTVLCOPT:http-referrer=https://example.com/
+            http://example.com/cctv5.m3u8
+        """.trimIndent()
+
+        val result = parser.parse(data)
+
+        assertEquals(1, result.size)
+        assertEquals(2, result[0].iptvList.size)
+        assertEquals("CCTV-1", result[0].iptvList[0].name)
+        assertEquals(listOf("http://example.com/cctv1.m3u8"), result[0].iptvList[0].urlList)
+        assertEquals("CCTV-5", result[0].iptvList[1].name)
+        assertEquals(listOf("http://example.com/cctv5.m3u8"), result[0].iptvList[1].urlList)
+    }
+
+    @Test
+    fun `EXTINF followed only by directives and the next EXTINF is still skipped`() = runBlocking {
+        // 指令行之后没有地址、直接是下一条 #EXTINF：这条仍跳过，
+        // 不能把下一条的地址抢过来
+        val data = """
+            #EXTM3U
+            #EXTINF:-1 group-title="央视",CCTV-1
+            #EXTVLCOPT:http-user-agent=Mozilla/5.0
+            #EXTINF:-1 group-title="央视",CCTV-5
+            http://example.com/cctv5.m3u8
+        """.trimIndent()
+
+        val result = parser.parse(data)
+
+        assertEquals(1, result.size)
+        assertEquals(1, result[0].iptvList.size)
+        assertEquals("CCTV-5", result[0].iptvList[0].name)
+        assertEquals(listOf("http://example.com/cctv5.m3u8"), result[0].iptvList[0].urlList)
+    }
+
+    @Test
     fun `interleaved groups merge into first-appearance order`() = runBlocking {
         // 分组交错出现：拼接过的源常把同一分组写在两处；groupBy 按
         // 首次出现顺序拼组，后出现的同名分组并进前面那组、频道按

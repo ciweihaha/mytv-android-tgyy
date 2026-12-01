@@ -62,10 +62,14 @@ class M3uIptvParser : IptvParser {
             // 名行不更新分组名的做法一致
             val groupName = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: "其他"
 
-            // 地址是 #EXTINF 之后第一个非空行：有些生成器/手改文件在
+            // 地址是 #EXTINF 之后第一个地址行：有些生成器/手改文件在
             // 两行之间夹空行，原先只看紧挨着的下一行，空行就把这条
-            // 频道悄悄丢掉；往后跳过空行再找，下一条就是 # 开头的行
-            // （地址缺失）或到文件尾时仍跳过这条
+            // 频道悄悄丢掉；往后跳过空行再找。# 开头的指令行
+            // （#EXTVLCOPT、#KODIPROP、#EXTGRP 等，iptv-org 的源里
+            // 就有）同样跳过——它们是给别的播放器的附加选项，不该
+            // 让整条频道被丢掉；但撞上下一条 #EXTINF 说明这条的
+            // 地址缺失，停下跳过这条，不能把下一条的地址抢过来。
+            // 到文件尾仍没找到地址时同样跳过这条
             var url = ""
             var scanPos = pos
             while (scanPos < length) {
@@ -73,13 +77,18 @@ class M3uIptvParser : IptvParser {
                 var candidate = data.substring(scanPos, end)
                 if (candidate.endsWith('\r')) candidate = candidate.dropLast(1)
                 candidate = candidate.trim()
-                if (candidate.isNotEmpty()) {
-                    url = candidate
-                    break
+                when {
+                    candidate.isEmpty() -> Unit
+                    candidate.startsWith("#EXTINF", ignoreCase = true) -> break
+                    candidate.startsWith("#") -> Unit
+                    else -> {
+                        url = candidate
+                        break
+                    }
                 }
                 scanPos = end + 1
             }
-            if (url.isEmpty() || url.startsWith("#")) continue
+            if (url.isEmpty()) continue
 
             iptvList.add(
                 IptvParser.IptvResponseItem(
