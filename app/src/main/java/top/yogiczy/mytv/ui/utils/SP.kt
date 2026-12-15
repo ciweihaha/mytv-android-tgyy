@@ -20,6 +20,15 @@ internal fun migratedVideoPlayerLoadTimeout(storedMs: Long, migrationDone: Boole
     if (!migrationDone && storedMs == 15_000L) Constants.VIDEO_PLAYER_LOAD_TIMEOUT else storedMs
 
 /**
+ * 域名迁移（2026-12-15）：旧域名 ciweihaha.win 已过期，已存的直播源/
+ * 节目单地址若在旧域名下，读出时改写到新域名 ciweihaha.dpdns.org，
+ * 子域名与路径不变；用户自己的其他地址原样返回。顶层函数方便单测。
+ */
+internal fun migrateLegacyDomain(url: String): String =
+    url.replace(".ciweihaha.win", ".ciweihaha.dpdns.org")
+        .replace("//ciweihaha.win", "//ciweihaha.dpdns.org")
+
+/**
  * 应用配置存储
  */
 object SP {
@@ -192,8 +201,10 @@ object SP {
 
     /** 直播源 url */
     var iptvSourceUrl: String
-        get() = (sp.getString(KEY.IPTV_SOURCE_URL.name, "")
-            ?: "").ifBlank { Constants.IPTV_SOURCE_URL }
+        get() = migrateLegacyDomain(
+            (sp.getString(KEY.IPTV_SOURCE_URL.name, "")
+                ?: "").ifBlank { Constants.IPTV_SOURCE_URL }
+        )
         set(value) = sp.edit().putString(KEY.IPTV_SOURCE_URL.name, value).apply()
 
     /** 直播源缓存时间（毫秒） */
@@ -250,7 +261,7 @@ object SP {
 
     /** 节目单 xml url */
     var epgXmlUrl: String
-        get() = (sp.getString(KEY.EPG_XML_URL.name, "") ?: "").ifBlank { Constants.EPG_XML_URL }
+        get() = migrateLegacyDomain((sp.getString(KEY.EPG_XML_URL.name, "") ?: "").ifBlank { Constants.EPG_XML_URL })
         set(value) = sp.edit().putString(KEY.EPG_XML_URL.name, value).apply()
 
     /** 节目单刷新时间阈值（小时） */

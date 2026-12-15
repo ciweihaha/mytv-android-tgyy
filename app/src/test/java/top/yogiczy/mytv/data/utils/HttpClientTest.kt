@@ -15,22 +15,22 @@ class HttpClientTest {
 
     @Test
     fun `buildGetRequest builds a request for a valid url`() {
-        val request = buildGetRequest("https://live.ciweihaha.win/live.m3u?token=a,b", "直播源地址")
+        val request = buildGetRequest("https://live.ciweihaha.dpdns.org/live.m3u?token=a,b", "直播源地址")
 
-        assertEquals("https://live.ciweihaha.win/live.m3u?token=a,b", request.url.toString())
+        assertEquals("https://live.ciweihaha.dpdns.org/live.m3u?token=a,b", request.url.toString())
     }
 
     @Test
     fun `buildGetRequest rejects a url without scheme with a chinese message`() {
         try {
-            buildGetRequest("live.ciweihaha.win/live.m3u", "直播源地址")
+            buildGetRequest("live.ciweihaha.dpdns.org/live.m3u", "直播源地址")
             fail("expected an exception for a url without scheme")
         } catch (ex: Exception) {
             // 2358 轮收紧成全句：原来两行 contains（“直播源地址格式不正确”
             // ＋原地址）合起来已接近全句，但“，请检查地址：”这半句丢了也
             // 不会红；模板是同一条（HttpClient.kt:51），全句相等断得住。
             assertEquals(
-                "直播源地址格式不正确，请检查地址：live.ciweihaha.win/live.m3u",
+                "直播源地址格式不正确，请检查地址：live.ciweihaha.dpdns.org/live.m3u",
                 ex.message,
             )
         }
@@ -40,12 +40,12 @@ class HttpClientTest {
     fun `buildGetRequest throws InvalidSourceUrlException for a bad url`() {
         // 格式错单独成类：调用方靠类型认出来、跳过重试，立刻报错
         try {
-            buildGetRequest("live.ciweihaha.win/live.m3u", "直播源地址")
+            buildGetRequest("live.ciweihaha.dpdns.org/live.m3u", "直播源地址")
             fail("expected InvalidSourceUrlException for a url without scheme")
         } catch (ex: InvalidSourceUrlException) {
             // 与上一档同款收紧成全句（2358 轮）。
             assertEquals(
-                "直播源地址格式不正确，请检查地址：live.ciweihaha.win/live.m3u",
+                "直播源地址格式不正确，请检查地址：live.ciweihaha.dpdns.org/live.m3u",
                 ex.message,
             )
         }
@@ -78,11 +78,11 @@ class HttpClientTest {
         // 所以手输地址时不小心粘上的首尾空格不会报错，请求按去掉空格
         // 后的地址发；中间带空格（如 http://exa mple.com）仍是格式错，
         // 上一档已钉死
-        val request = buildGetRequest("  https://live.ciweihaha.win/live.m3u  ", "直播源地址")
-        assertEquals("https://live.ciweihaha.win/live.m3u", request.url.toString())
+        val request = buildGetRequest("  https://live.ciweihaha.dpdns.org/live.m3u  ", "直播源地址")
+        assertEquals("https://live.ciweihaha.dpdns.org/live.m3u", request.url.toString())
 
-        val tabbed = buildGetRequest("\thttps://live.ciweihaha.win/live.m3u\n", "节目单地址")
-        assertEquals("https://live.ciweihaha.win/live.m3u", tabbed.url.toString())
+        val tabbed = buildGetRequest("\thttps://live.ciweihaha.dpdns.org/live.m3u\n", "节目单地址")
+        assertEquals("https://live.ciweihaha.dpdns.org/live.m3u", tabbed.url.toString())
     }
 
     @Test

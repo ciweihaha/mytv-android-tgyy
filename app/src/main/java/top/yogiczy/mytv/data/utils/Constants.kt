@@ -17,7 +17,7 @@ object Constants {
     /**
      * IPTV源地址
      */
-    const val IPTV_SOURCE_URL = "https://live.ciweihaha.win/live.m3u"
+    const val IPTV_SOURCE_URL = "https://live.ciweihaha.dpdns.org/live.m3u"
 
     /**
      * IPTV源缓存时间（毫秒）
@@ -27,7 +27,7 @@ object Constants {
     /**
      * 节目单XML地址
      */
-    const val EPG_XML_URL = "https://ysp.ciweihaha.win/epg.xml"
+    const val EPG_XML_URL = "https://ysp.ciweihaha.dpdns.org/epg.xml"
 
     /**
      * 备用节目单XML地址：主源拉取失败、或数据过期（解析后没有正在播
