@@ -2,6 +2,8 @@ package top.yogiczy.mytv.ui.utils
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import top.yogiczy.mytv.data.utils.migrateLegacyDomain
+import top.yogiczy.mytv.data.utils.migrateLegacyHost
 
 /** 域名迁移：已存旧域名地址读出时改写新域名，其他地址不动。 */
 class LegacyDomainMigrationTest {

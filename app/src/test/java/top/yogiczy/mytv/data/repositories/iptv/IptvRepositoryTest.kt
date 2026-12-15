@@ -99,6 +99,36 @@ class IptvRepositoryTest {
     }
 
     @Test
+    fun `getIptvGroupList migrates legacy domain in cached channel urls`() = runBlocking {
+        // 缓存的旧直播源内容里频道地址还是旧域名 ciweihaha.win（已过期）：
+        // 源地址读出时迁移了，但缓存没过期就不重新拉、刷新失败旧缓存还
+        // 一直顶上，解析出的台全是死链。解析后频道地址要一并迁到新域名；
+        // 同台旧、新两条地址迁移后撞上要去重；别人家的地址不动
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-name="CCTV-1" group-title="央视",CCTV-1
+            https://live.ciweihaha.win/ysp/cctv1.m3u8
+            #EXTINF:-1 tvg-name="CCTV-1" group-title="央视",CCTV-1
+            https://live.ciweihaha.dpdns.org/ysp/cctv1.m3u8
+            #EXTINF:-1 tvg-name="BBC 新闻" group-title="国际",BBC 新闻
+            https://example.com/bbc.m3u8
+        """.trimIndent()
+        File(tempFolder.root, "iptv.txt").writeText(m3u)
+
+        val result = IptvRepository().getIptvGroupList(
+            "http://127.0.0.1:9/live.m3u",
+            cacheTime = 60_000,
+            simplify = false,
+        )
+
+        assertEquals(
+            listOf("https://live.ciweihaha.dpdns.org/ysp/cctv1.m3u8"),
+            result[0].iptvList[0].urlList,
+        )
+        assertEquals(listOf("https://example.com/bbc.m3u8"), result[1].iptvList[0].urlList)
+    }
+
+    @Test
     fun `getIptvGroupList remote unreachable throws chinese error`() = runBlocking {
         // 远程源没缓存、连不上：拉取失败要包成中文错抛出来，不能把连接
         // 被拒的 IOException 原样抛到主界面；127.0.0.1:9 拒绝连接是

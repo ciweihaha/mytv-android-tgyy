@@ -10,6 +10,7 @@ import top.yogiczy.mytv.data.repositories.FileCacheRepository
 import top.yogiczy.mytv.data.repositories.iptv.parser.IptvParser
 import top.yogiczy.mytv.data.utils.HttpStatusException
 import top.yogiczy.mytv.data.utils.buildGetRequest
+import top.yogiczy.mytv.data.utils.migrateLegacyDomain
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import top.yogiczy.mytv.utils.Logger
 
@@ -72,7 +73,13 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
             // 一致。只换执行线程，返回结果、错误行为不变
             val result = withContext(Dispatchers.Default) {
                 val parser = IptvParser.instances.first { it.isSupport(sourceUrl, sourceData) }
-                val groupList = parser.parse(sourceData)
+                // 缓存的旧直播源内容里频道播放地址还是旧域名：源地址
+                // 本身读出时已迁移（见 SP），但缓存文件（iptv.txt，
+                // 默认 24 小时）没过期就不会重新拉，刷新失败时旧缓存
+                // 还会一直顶上——解析出的 54 台地址全是已过期的旧域名、
+                // 全播不了。解析后把频道地址一并迁移，旧缓存也能播；
+                // 新拉的内容地址已是新域名，迁移是无操作
+                val groupList = migrateLegacyDomainUrls(parser.parse(sourceData))
                 // 只数个数不用先拼一份全量列表：原先 flatMap 把全部频道先拷
                 // 一份再数，频道上千时白白多一份大列表
                 log.i("解析直播源完成：${groupList.size}个分组，${groupList.sumOf { it.iptvList.size }}个频道")
@@ -128,6 +135,29 @@ internal fun checkIptvGroupListNotEmpty(groupList: IptvGroupList, simplified: Bo
         )
     }
 }
+
+/**
+ * 把解析出的频道播放地址里的旧域名迁到新域名：缓存的旧直播源
+ * 内容（或用户自己存的旧源文件）里地址还是 ciweihaha.win 时，
+ * 不迁移就全是死链。没旧域名的频道原样返回、不复制对象（新拉的
+ * 内容走这条，零额外开销）；迁移后与已有新域名地址撞上的去重，
+ * 免得换线路时同一条地址试两遍。顶层函数方便单元测试直接调用。
+ */
+internal fun migrateLegacyDomainUrls(groupList: IptvGroupList): IptvGroupList =
+    IptvGroupList(groupList.map { group ->
+        IptvGroup(
+            name = group.name,
+            iptvList = IptvList(group.iptvList.map { iptv ->
+                if (iptv.urlList.none { it.contains("ciweihaha.win", ignoreCase = true) }) {
+                    iptv
+                } else {
+                    iptv.copy(
+                        urlList = iptv.urlList.map(::migrateLegacyDomain).distinct(),
+                    )
+                }
+            }),
+        )
+    })
 
 /**
  * 精简规则：只留央视（名字以 cctv 开头，不分大小写）与地方卫视
