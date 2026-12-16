@@ -11,7 +11,13 @@ class LeanbackVideoPlayerCutoffTest {
         CoroutineScope(Dispatchers.Unconfined),
     ) {
         override fun prepare(url: String) = Unit
-        override fun play() = Unit
+
+        // 恢复播放走基类的断流计时重挂，超时传短的方便单测（和
+        // triggerCurrentPosition 传 timeoutMs 同一个写法，不碰 SP）
+        var resumeTimeoutMs = 100L
+        override fun play() {
+            onPlayResumed(resumeTimeoutMs)
+        }
         override fun pause() {
             super.pause()
         }
@@ -66,6 +72,45 @@ class LeanbackVideoPlayerCutoffTest {
         player.emitPosition(2000L, timeoutMs = 100L)
         Thread.sleep(1000)
         assertEquals(1, cutoffCount)
+    }
+
+    @Test
+    fun `resume with a dead stream re-arms the cutoff even though the position never moves`() {
+        val player = FakeVideoPlayer()
+        var cutoffCount = 0
+        player.onCutoff { cutoffCount++ }
+
+        player.emitPosition(1000L, timeoutMs = 100L)
+        // 按 Home 退后台：断流计时被取消（见上面那条）
+        player.pause()
+        Thread.sleep(300)
+        assertEquals(0, cutoffCount)
+
+        // 回到前台恢复播放，但流在后台已经死了：位置一直不动，
+        // 1 秒轮询每秒报的都是同一个位置——重复上报不重设计时
+        // （见下面那条），恢复时不把计时重挂上，画面就一直冻住、
+        // 永远不重备也不换线，只能手动切台
+        player.play()
+        repeat(3) {
+            Thread.sleep(50)
+            player.emitPosition(1000L, timeoutMs = 100L)
+        }
+        Thread.sleep(300)
+        assertEquals(1, cutoffCount)
+    }
+
+    @Test
+    fun `play without a preceding pause does not arm a second cutoff`() {
+        val player = FakeVideoPlayer()
+        var cutoffCount = 0
+        player.onCutoff { cutoffCount++ }
+
+        // 没暂停过就调 play（每次回前台都会调）：不能凭空多挂一个
+        // 断流计时，否则正常播放中也会在超时后误报一次
+        player.emitPosition(1000L, timeoutMs = 5000L)
+        player.play()
+        Thread.sleep(500)
+        assertEquals(0, cutoffCount)
     }
 
     @Test

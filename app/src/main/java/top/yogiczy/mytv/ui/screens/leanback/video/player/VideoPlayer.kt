@@ -33,6 +33,13 @@ abstract class LeanbackVideoPlayer(
     private var currentPosition = -1L
 
     /**
+     * 断流计时是不是被暂停挂起的：pause() 取消计时后记下，恢复
+     * 播放时靠它把计时重挂上（见 onPlayResumed）；没暂停过时
+     * play() 不凭空多挂一个计时
+     */
+    private var cutoffSuspendedByPause = false
+
+    /**
      * 本轮加载超时计时的起点（triggerPrepared 时记）：加载有进展时
      * 看门狗续命要按它算总耗时，超过总上限就不续了（见
      * shouldRestartLoadTimeout）
@@ -66,6 +73,7 @@ abstract class LeanbackVideoPlayer(
         loadTimeoutJob = null
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
+        cutoffSuspendedByPause = false
         clearAllListeners()
     }
 
@@ -80,14 +88,38 @@ abstract class LeanbackVideoPlayer(
     abstract fun play()
 
     /**
+     * 恢复播放：把被暂停挂起的断流计时重挂上。原先只指望“位置一动
+     * 计时又会重新开始”——流在后台已经死了时位置永远不动，1 秒轮询
+     * 每秒报的都是同一个位置、重复上报又不重设计时，断流就永远报
+     * 不出来，画面一直冻住、只能手动切台。没暂停过（每次回前台都
+     * 会调 play）或还没播起来过（位置还是 -1）时不挂，免得正常
+     * 播放/加载中凭空多一个计时误报；位置真动起来后轮询会取消
+     * 这个计时、按新位置重新挂，和原来一致。
+     * 超时可传参、默认读设置里的加载超时，和 triggerPrepared 同一个
+     * 写法，单测传个短超时就能验，不用碰 SP。子类 play() 里先调它
+     */
+    protected fun onPlayResumed(timeoutMs: Long = SP.videoPlayerLoadTimeout) {
+        if (!cutoffSuspendedByPause) return
+        cutoffSuspendedByPause = false
+        if (currentPosition == -1L) return
+        cutoffTimeoutJob?.cancel()
+        cutoffTimeoutJob = coroutineScope.launch {
+            delay(timeoutMs)
+            onCutoffListeners.forEach { it() }
+        }
+    }
+
+    /**
      * 暂停：默认实现只取消断流计时。暂停后播放位置不再前进，不取消的话，
      * 位置冻住满一个加载超时（默认 30 秒）就会触发断流、重新准备同一条
      * 流；按 Home 退后台后每 30 秒重复准备一次，白白耗电耗网。回到前台
-     * 恢复播放后位置一动计时又会重新开始，不会漏判真正的断流
+     * 恢复播放时 onPlayResumed 把计时重挂上，流在后台死了、位置不动
+     * 也能报出断流，不会漏判
      */
     open fun pause() {
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
+        cutoffSuspendedByPause = true
     }
 
     abstract fun setVideoSurfaceView(surfaceView: SurfaceView)
@@ -160,6 +192,9 @@ abstract class LeanbackVideoPlayer(
         }
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
+        // 新一轮准备：旧流被暂停挂起的断流计时不再算数，恢复播放时
+        // 不能给还没播起来的新流凭空挂一个计时（加载超时在管它）
+        cutoffSuspendedByPause = false
     }
 
     /**
@@ -222,6 +257,9 @@ abstract class LeanbackVideoPlayer(
         timeoutMs: Long = SP.videoPlayerLoadTimeout,
     ) {
         if (currentPosition != newPosition) {
+            // 位置动了、计时已按新位置重挂：暂停挂起标记清掉，
+            // 之后再调 play() 不能再多挂一个
+            cutoffSuspendedByPause = false
             cutoffTimeoutJob?.cancel()
             cutoffTimeoutJob = coroutineScope.launch {
                 delay(timeoutMs)

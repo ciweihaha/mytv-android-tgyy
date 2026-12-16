@@ -797,6 +797,9 @@ class LeanbackMedia3VideoPlayer(
     }
 
     override fun play() {
+        // 先走基类恢复断流计时（见基类 onPlayResumed），再恢复播放：
+        // 流在后台死了时位置不动，不重挂计时画面会一直冻住
+        onPlayResumed()
         videoPlayer.play()
     }
 
