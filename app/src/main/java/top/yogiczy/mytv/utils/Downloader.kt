@@ -16,16 +16,26 @@ import top.yogiczy.mytv.data.utils.HttpStatusException
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object Downloader : Loggable() {
-    suspend fun downloadTo(url: String, filePath: String, onProgressCb: ((Int) -> Unit)?) =
+    // 下载上限：更新包真实量级几 MB，512MiB 与局域网上传上限一致；
+    // 无上限时坏更新源能把电视存储写满
+    const val MAX_DOWNLOAD_BYTES: Long = 512L * 1024 * 1024
+
+    suspend fun downloadTo(
+        url: String,
+        filePath: String,
+        onProgressCb: ((Int) -> Unit)? = null,
+        maxBytes: Long = MAX_DOWNLOAD_BYTES,
+    ) =
         withContext(Dispatchers.IO) {
             log.d("下载文件: $url")
             val interceptor = Interceptor { chain ->
                 val originalResponse = chain.proceed(chain.request())
                 originalResponse.newBuilder()
-                    .body(DownloadResponseBody(originalResponse, onProgressCb)).build()
+                    .body(DownloadResponseBody(originalResponse, onProgressCb, maxBytes)).build()
             }
 
             // 从共用客户端派生：复用它的连接池与线程池，不再每次下载都
@@ -107,7 +117,8 @@ object Downloader : Loggable() {
 
     private class DownloadResponseBody(
         private val originalResponse: okhttp3.Response,
-        private val onProgressCb: ((Int) -> Unit)?,
+        private val onProgressCb: ((Int) -> Unit)? = null,
+        private val maxBytes: Long,
     ) : okhttp3.ResponseBody() {
         override fun contentLength() = originalResponse.body?.contentLength() ?: -1
 
@@ -124,6 +135,7 @@ object Downloader : Loggable() {
                 override fun read(sink: okio.Buffer, byteCount: Long): Long {
                     val bytesRead = super.read(sink, byteCount)
                     totalBytesRead += if (bytesRead != -1L) bytesRead else 0
+                    if (totalBytesRead > maxBytes) throw IOException("下载文件超过上限 $maxBytes 字节")
                     // 长度未知（分块传输）时不报进度，避免算出负数百分比
                     val progress = progressPercent(totalBytesRead, contentLength())
                     // 只有百分比变化时才回调：原先每读一块（约 8KB）就新起

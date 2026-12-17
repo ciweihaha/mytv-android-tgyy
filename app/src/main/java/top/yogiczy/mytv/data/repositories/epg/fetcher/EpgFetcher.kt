@@ -1,6 +1,7 @@
 package top.yogiczy.mytv.data.repositories.epg.fetcher
 
 import okhttp3.Response
+import top.yogiczy.mytv.utils.readBytesLimited
 import java.io.BufferedInputStream
 import java.util.zip.GZIPInputStream
 
@@ -19,6 +20,11 @@ interface EpgFetcher {
     fun fetch(response: Response): String
 
     companion object {
+        // 节目单解压后上限：真实源几 MB 到几十 MB，64MiB 足够；
+        // 再大只可能是坏源/gzip 膨胀，封顶抛错走旧缓存兜底，
+        // 不能无上限读进内存把进程撑死
+        private const val MAX_EPG_BYTES = 64L * 1024 * 1024
+
         val instances = listOf(
             XmlEpgFetcher(),
             XmlGzEpgFetcher(),
@@ -62,9 +68,9 @@ interface EpgFetcher {
                 val second = buffered.read()
                 buffered.reset()
                 val text = if (first == 0x1F && second == 0x8B) {
-                    GZIPInputStream(buffered).use { it.readBytes().toString(Charsets.UTF_8) }
+                    GZIPInputStream(buffered).use { it.readBytesLimited(MAX_EPG_BYTES).toString(Charsets.UTF_8) }
                 } else {
-                    buffered.readBytes().toString(Charsets.UTF_8)
+                    buffered.readBytesLimited(MAX_EPG_BYTES).toString(Charsets.UTF_8)
                 }
                 text.dropWhile { it == '\uFEFF' }
             }

@@ -13,6 +13,7 @@ import top.yogiczy.mytv.data.utils.buildGetRequest
 import top.yogiczy.mytv.data.utils.migrateLegacyDomain
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import top.yogiczy.mytv.utils.Logger
+import top.yogiczy.mytv.utils.readTextLimited
 
 /**
  * 直播源获取
@@ -42,7 +43,7 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
                     )
                 }
 
-                response.body?.string()
+                response.body?.readTextLimited(32L * 1024 * 1024)
                     ?: throw Exception("获取远程直播源失败: 响应体为空")
             }
         } catch (ex: Exception) {

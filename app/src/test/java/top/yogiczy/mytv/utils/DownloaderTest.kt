@@ -167,6 +167,32 @@ class DownloaderTest {
         }
     }
 
+    /** 超上限下载被截断抛错：坏更新源不能把存储写满。 */
+    @Test
+    fun `oversized download is rejected`() = runBlocking {
+        val body = ByteArray(100_000) { 1 }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/big.apk") { exchange ->
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/big.apk"
+            val file = tempFile()
+            var thrown: Exception? = null
+            try {
+                withTimeout(10_000) { Downloader.downloadTo(url, file.path, null, maxBytes = 1024) }
+            } catch (ex: Exception) {
+                thrown = ex
+            }
+            org.junit.Assert.assertNotNull(thrown)
+        } finally {
+            server.stop(0)
+        }
+    }
+
     /** 404 不写文件：状态码检查在开文件流之前，旧文件原样留着。 */
     @Test
     fun `http error status leaves target file untouched`() = runBlocking {
@@ -237,7 +263,7 @@ class DownloaderTest {
             val file = tempFile()
             val progressValues = mutableListOf<Int>()
             withTimeout(10_000) {
-                Downloader.downloadTo(url, file.path) { progressValues.add(it) }
+                Downloader.downloadTo(url, file.path, { progressValues.add(it) })
             }
             assertEquals(body.size.toLong(), file.length())
             assertTrue("进度回调应至少报两次，实际 $progressValues", progressValues.size >= 2)
@@ -269,7 +295,7 @@ class DownloaderTest {
             val file = tempFile()
             val progressValues = mutableListOf<Int>()
             withTimeout(10_000) {
-                Downloader.downloadTo(url, file.path) { progressValues.add(it) }
+                Downloader.downloadTo(url, file.path, { progressValues.add(it) })
             }
             assertEquals("chunked-bytes", file.readText())
             assertTrue(

@@ -42,15 +42,23 @@ class M3uIptvParser : IptvParser {
             // tvg-name，有 tvg-name 频道还能播；两个都没有就跳过这条。
             // 单次扫描取全部属性：原先每条 #EXTINF 行跑 3 次正则；
             // 先到先得，与原来各正则只取第一次匹配的语义一致
-            val attrs = mutableMapOf<String, String>()
+            // 三个属性各一个变量先到先得：原先每条频道建一个
+            // MutableMap 再查三次，大源两万台就是两万个 Map
+            var tvgNameAttr: String? = null
+            var tvgIdAttr: String? = null
+            var groupAttr: String? = null
             ATTR_REGEX.findAll(extinfLine).forEach { match ->
-                attrs.putIfAbsent(match.groupValues[1].lowercase(Locale.ROOT), match.groupValues[2])
+                when (match.groupValues[1].lowercase(Locale.ROOT)) {
+                    "tvg-name" -> if (tvgNameAttr == null) tvgNameAttr = match.groupValues[2]
+                    "tvg-id" -> if (tvgIdAttr == null) tvgIdAttr = match.groupValues[2]
+                    else -> if (groupAttr == null) groupAttr = match.groupValues[2]
+                }
             }
-            val tvgName = attrs["tvg-name"]?.trim()?.takeIf { it.isNotEmpty() }
+            val tvgName = tvgNameAttr?.trim()?.takeIf { it.isNotEmpty() }
             // tvg-id 和节目单 channel 的 id 是同一套：名字写法不同时
             // （直播源“CCTV综合”、节目单“CCTV-1 综合”），节目单按名
             // 查不到，靠它兜底；没有 tvg-id 的行记空串，走原来的按名查
-            val tvgId = attrs["tvg-id"]?.trim().orEmpty()
+            val tvgId = tvgIdAttr?.trim().orEmpty()
             val name = extinfLine.substringAfterFirstUnquotedComma()?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?: tvgName
@@ -60,7 +68,7 @@ class M3uIptvParser : IptvParser {
             // 一个空格，不加这一层会拼出一个名字是空串的分组；缺失、空白
             // 都回落到“其他”，和没名字没 tvg-name 就跳过、tvbox 那边无
             // 名行不更新分组名的做法一致
-            val groupName = attrs["group-title"]?.takeIf { it.isNotBlank() } ?: "其他"
+            val groupName = groupAttr?.takeIf { it.isNotBlank() } ?: "其他"
 
             // 地址是 #EXTINF 之后第一个地址行：有些生成器/手改文件在
             // 两行之间夹空行，原先只看紧挨着的下一行，空行就把这条
@@ -72,6 +80,7 @@ class M3uIptvParser : IptvParser {
             // 到文件尾仍没找到地址时同样跳过这条
             var url = ""
             var scanPos = pos
+            var urlEndPos = -1
             while (scanPos < length) {
                 val end = data.indexOf('\n', scanPos).let { if (it < 0) length else it }
                 var candidate = data.substring(scanPos, end)
@@ -83,12 +92,16 @@ class M3uIptvParser : IptvParser {
                     candidate.startsWith("#") -> Unit
                     else -> {
                         url = candidate
+                        urlEndPos = end + 1
                         break
                     }
                 }
                 scanPos = end + 1
             }
             if (url.isEmpty()) continue
+            // 主扫描直接跳到地址行之后：原先地址行与中间的指令行
+            // 还会被主循环再扫一遍（trim+判断），大源白扫一倍行数
+            if (urlEndPos > pos) pos = urlEndPos
 
             iptvList.add(
                 IptvParser.IptvResponseItem(

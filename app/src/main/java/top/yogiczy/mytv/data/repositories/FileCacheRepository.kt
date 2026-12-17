@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.utils.Logger
+import top.yogiczy.mytv.utils.readTextLimited
 import java.io.File
 
 /**
@@ -13,6 +14,10 @@ import java.io.File
 abstract class FileCacheRepository(
     private val fileName: String,
 ) {
+    companion object {
+        private const val MAX_CACHE_BYTES = 64L * 1024 * 1024
+    }
+
     private val log = Logger.create(javaClass.simpleName)
     private fun getCacheFile() = File(AppGlobal.cacheDir, fileName)
 
@@ -24,7 +29,9 @@ abstract class FileCacheRepository(
         // 不是数据问题，不应让整次加载失败——返回 null 走刷新那条路，
         // 刷新失败的兜底里还会再读一次旧缓存
         try {
-            file.readText()
+            // 封顶读：缓存被写坏/换成超大文件时按无缓存处理，
+            // 不能无上限整份读进内存（节目单缓存真实量级几 MB）
+            file.readTextLimited(MAX_CACHE_BYTES)
         } catch (ex: Exception) {
             log.w("读取缓存失败，按无缓存处理", ex)
             null

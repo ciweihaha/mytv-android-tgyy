@@ -61,7 +61,7 @@ object CrashHandler {
         val file = File(cacheDir, CRASH_LOG_FILE_NAME)
         if (!file.exists()) return null
         return try {
-            file.readText().takeIf { it.isNotBlank() }
+            file.readTextLimited(64L * 1024).takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
         } finally {

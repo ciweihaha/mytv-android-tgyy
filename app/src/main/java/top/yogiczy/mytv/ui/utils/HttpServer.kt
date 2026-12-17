@@ -25,6 +25,7 @@ import top.yogiczy.mytv.utils.Logger
 import top.yogiczy.mytv.utils.progressPercent
 import java.io.File
 import java.net.Inet4Address
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -44,7 +45,12 @@ internal fun generateAccessCode(): String =
     (1..6).joinToString("") { accessCodeRandom.nextInt(10).toString() }
 
 internal fun isAuthorizedAccessCode(provided: String?, expected: String): Boolean =
-    !provided.isNullOrBlank() && provided == expected
+    // 恒定时间比对：普通 == 逐字短路，响应时间能泄露对了几位；
+    // 已有失败节流，这里再把时序侧信道关掉
+    !provided.isNullOrBlank() && MessageDigest.isEqual(
+        provided.toByteArray(Charsets.UTF_8),
+        expected.toByteArray(Charsets.UTF_8),
+    )
 
 /**
  * 访问码防暴力破解：窗口内失败次数达到上限即节流。调用方在判断前先清

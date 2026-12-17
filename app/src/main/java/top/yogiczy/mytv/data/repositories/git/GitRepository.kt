@@ -7,6 +7,7 @@ import top.yogiczy.mytv.data.repositories.git.parser.GitReleaseParser
 import top.yogiczy.mytv.data.utils.HttpStatusException
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import top.yogiczy.mytv.utils.Loggable
+import top.yogiczy.mytv.utils.readTextLimited
 
 class GitRepository : Loggable() {
 
@@ -41,7 +42,7 @@ class GitRepository : Loggable() {
                     )
                 }
 
-                response.body?.string()
+                response.body?.readTextLimited(4L * 1024 * 1024)
                     ?: throw Exception("获取最新发行版失败: 响应体为空")
             }
         } catch (ex: Exception) {
