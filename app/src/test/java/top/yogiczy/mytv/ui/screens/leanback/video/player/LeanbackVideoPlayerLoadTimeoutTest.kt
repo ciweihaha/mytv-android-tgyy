@@ -25,6 +25,8 @@ class LeanbackVideoPlayerLoadTimeoutTest {
         fun emitReady() = triggerReady()
         fun emitLoadProgress(timeoutMs: Long) = notifyLoadProgress(timeoutMs)
         fun emitCancelLoadTimeout() = cancelLoadTimeout()
+        fun emitPosition(position: Long, timeoutMs: Long) =
+            triggerCurrentPosition(position, timeoutMs)
     }
 
     @Test
@@ -211,5 +213,38 @@ class LeanbackVideoPlayerLoadTimeoutTest {
         player.emitError(LeanbackVideoPlayer.PlaybackException.UNSUPPORTED_TYPE)
 
         assertTrue(errors.isEmpty())
+    }
+
+    @Test
+    fun `real error cancels pending cutoff, no silent retune afterwards`() {
+        val player = FakeVideoPlayer()
+        var cutoffs = 0
+        player.onCutoff { cutoffs++ }
+
+        // 播着时挂了断流计时，随后真报错：原先 triggerError 只取消
+        // 加载超时，断流计时到点又同线重备、无限静默重试
+        player.emitPosition(1000L, timeoutMs = 100L)
+        player.emitError(LeanbackVideoPlayer.PlaybackException.UNSUPPORTED_TYPE)
+
+        Thread.sleep(1000)
+        assertEquals(0, cutoffs)
+    }
+
+    @Test
+    fun `stop cancels load timeout and cutoff timers`() {
+        val player = FakeVideoPlayer()
+        val errors = mutableListOf<LeanbackVideoPlayer.PlaybackException>()
+        var cutoffs = 0
+        player.onError { it?.let { errors.add(it) } }
+        player.onCutoff { cutoffs++ }
+
+        // 切到无地址频道停掉旧流：旧流的计时不能再往新台上报
+        player.emitPrepared(timeoutMs = 100L)
+        player.emitPosition(1000L, timeoutMs = 100L)
+        player.stop()
+
+        Thread.sleep(1000)
+        assertTrue(errors.isEmpty())
+        assertEquals(0, cutoffs)
     }
 }

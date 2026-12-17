@@ -416,7 +416,17 @@ class EpgRepository : FileCacheRepository("epg.json") {
             fromBackup = true
             epgXmlRepository.getEpgXml(backupXmlUrl)
         }
-        val primary = parseFromXml(primaryXml, filteredChannels)
+        // 主源回 200 但 XML 损坏/截断（错误页、半截文件）时解析抛错：
+        // 原先解析在 try 之外，备用源永远不试，坏 XML 还已写进缓存、
+        // 后续回落的还是它。现在解析失败和拉取失败一样试备用源；
+        // 已经在用备用源还解析失败就原样抛，外层拿旧缓存顶上
+        val primary = try {
+            parseFromXml(primaryXml, filteredChannels)
+        } catch (e: Exception) {
+            if (e is CancellationException || fromBackup) throw e
+            log.w("主节目单源解析失败，试备用源", e)
+            return parseFromXml(epgXmlRepository.getEpgXml(backupXmlUrl), filteredChannels)
+        }
         if (hasLiveProgramme(primary) || fromBackup) return primary
         // 主源解析出了数据、但里面没有正在播的节目：源数据过期了
         return try {
@@ -586,8 +596,21 @@ private class EpgXmlRepository : FileCacheRepository("epg.xml") {
      * 获取xml
      */
     suspend fun getEpgXml(url: String): String {
-        return getOrRefresh(0) {
+        // 拉到的内容先校验再写缓存：源站回 200 的 HTML 错误页原先
+        // 照样写进 epg.xml 顶掉好数据，之后拉取失败回落的还是这份
+        // 坏缓存。校验不过按刷新失败走、旧缓存顶上
+        return getOrRefresh(0, validate = { isPlausibleEpgXml(it) }) {
             fetchXml(url)
         }
     }
 }
+
+/**
+ * 拉到的节目单内容像不像 XMLTV：要有 <tv 根元素、且至少有频道或
+ * 节目条目。源站回 200 的 HTML 错误页/停放页两者都没有，不能写
+ * 进缓存（见 EpgXmlRepository.getEpgXml）。只做廉价的内容嗅探、
+ * 不真解析：真解析在 loadEpgList，解析失败还会试备用源。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal fun isPlausibleEpgXml(data: String): Boolean =
+    data.contains("<tv") && (data.contains("<channel") || data.contains("<programme"))

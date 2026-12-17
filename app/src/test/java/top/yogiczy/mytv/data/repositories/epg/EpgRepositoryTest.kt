@@ -1766,4 +1766,21 @@ class EpgRepositoryTest {
         // 过滤集里大小写重复的条目归一化后去重，不影响判断
         assertEquals(2, buildEpgFilterSet(listOf("CCTV1", "cctv1", "CCTV-1 综合")).size)
     }
+
+    @Test
+    fun `isPlausibleEpgXml rejects html error page`() {
+        // 主源回 200 的错误页：不能写进 epg.xml 缓存顶掉好数据
+        assertFalse(isPlausibleEpgXml("<html><body>502 Bad Gateway</body></html>"))
+        assertFalse(isPlausibleEpgXml(""))
+        assertFalse(isPlausibleEpgXml("""<?xml version="1.0"?><tv></tv>"""))
+    }
+
+    @Test
+    fun `isPlausibleEpgXml accepts xmltv with channels`() {
+        assertTrue(
+            isPlausibleEpgXml(
+                """<?xml version="1.0"?><tv><channel id="cctv1"></channel></tv>"""
+            )
+        )
+    }
 }

@@ -335,6 +335,14 @@ class LeanbackMainContentState(
     // 就取消，不在新台上误触发
     private var autoRetuneJob: Job? = null
 
+    // 自动重调代号：切台/换线自增。重调任务在重解析阶段引用曾被
+    // 置空、切台取消不掉，靠台号比对拦截又拦不住“切走又切回同一
+    // 台同一线”；各阶段认代号，过期任务直接退出、也不动重连提示。
+    // 声明必须在 init 之前：init 里切首台就会自增它，声明在 init
+    // 之后时初始化器会在 init 之后把它重置回 0，首台失败排队的
+    // 重调会被误判过期
+    private var autoRetuneGeneration = 0
+
     // 本轮失败有没有用过自动重调：同一轮失败最多重调一次，重调后的新
     // 尝试再失败就直接显示错误，不循环；播稳（READY）或换台/换线后重置
     private var autoRetuneDone = false
@@ -375,10 +383,16 @@ class LeanbackMainContentState(
         }
 
     init {
-        changeCurrentIptv(iptvGroupList.iptvAt(SP.iptvLastIptvIdx)
-            ?: iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv())
-
+        // 先注册监听器再切首台：原先先 prepare 首台再注册，首台若是
+        // 不支持的容器类型，同步报错时监听器还没挂上、错误被吞，
+        // 界面永久黑屏不换线；极快的流就绪回调同理会丢
         videoPlayerState.onReady {
+            // 慢启动的流在自动重调等待期间自己播起来了：取消排队中
+            // 的重调。原先 onReady 只清错误、重置资格，不取消任务，
+            // 到点仍同台同线重备，正在播的画面黑一下重新缓冲
+            autoRetuneJob?.cancel()
+            autoRetuneJob = null
+            videoPlayerState.isReconnecting = false
             hideTempPanelAfterDelay()
 
             // 播稳了：上一轮失败的自动重调资格重算，之后再失败可以再重调一次
@@ -431,6 +445,9 @@ class LeanbackMainContentState(
                 changeCurrentIptv(_currentIptv, _currentIptvUrlIdx)
             }
         }
+
+        changeCurrentIptv(iptvGroupList.iptvAt(SP.iptvLastIptvIdx)
+            ?: iptvGroupList.firstOrNull()?.iptvList?.firstOrNull() ?: Iptv())
     }
 
     /**
@@ -461,6 +478,7 @@ class LeanbackMainContentState(
      */
     private fun scheduleAutoRetune() {
         autoRetuneJob?.cancel()
+        val generation = ++autoRetuneGeneration
         val iptv = _currentIptv
         val urlIdx = _currentIptvUrlIdx
         // 报错弹窗是 triggerError 时就挂上的：重调是“还没判死刑”，先把
@@ -469,8 +487,9 @@ class LeanbackMainContentState(
         videoPlayerState.isReconnecting = true
         autoRetuneJob = coroutineScope.launch {
             delay(AUTO_RETUNE_DELAY_MS)
-            autoRetuneJob = null
-            // 等待中切走了就不再重调旧台
+            // 等待中切走了就不再重调旧台；代号过期说明已被切台/新
+            // 一轮重调取代，重连提示归新台管，这里不动
+            if (generation != autoRetuneGeneration) return@launch
             if (iptv != _currentIptv || urlIdx != _currentIptvUrlIdx) {
                 videoPlayerState.isReconnecting = false
                 return@launch
@@ -493,6 +512,8 @@ class LeanbackMainContentState(
                 groupName,
             )
             // 解析也要时间，解析完再认一次台：解析中切走了就不动
+            // （含切走又切回同一台同一线，代号能认出来）
+            if (generation != autoRetuneGeneration) return@launch
             if (iptv != _currentIptv || urlIdx != _currentIptvUrlIdx) {
                 videoPlayerState.isReconnecting = false
                 return@launch
@@ -581,7 +602,15 @@ class LeanbackMainContentState(
     fun changeCurrentIptv(iptv: Iptv, urlIdx: Int? = null) {
         _isPanelVisible = false
 
-        if (iptv == _currentIptv && urlIdx == null) return
+        if (iptv == _currentIptv && urlIdx == null) {
+            // 同台再点一次：正常播放时是空操作；正处于报错状态时
+            // 按当前线路重备一次，给用户手动重试入口——原先一律
+            // 返回，末条线路报错后点当前台毫无反应，只能切去别
+            // 的台再切回来。自动重调排队中错误已清，不受影响
+            if (videoPlayerState.error == null) return
+            changeCurrentIptv(iptv, _currentIptvUrlIdx)
+            return
+        }
 
         // 是不是真换了台：同台换线、断流重备（同台同线再准备一次）不算
         // 换台，最近观看只记真换台；下面无地址的占位频道提前返回，不记
@@ -595,6 +624,7 @@ class LeanbackMainContentState(
         // 报错也被清掉了、重连提示也没了，用户只能干等
         autoRetuneJob?.cancel()
         autoRetuneJob = null
+        autoRetuneGeneration++
         videoPlayerState.isReconnecting = false
 
         // 换到别的台/线，重调资格重算：新台的新一轮失败可以再自动重调一次；
@@ -625,6 +655,9 @@ class LeanbackMainContentState(
         // 就没有就绪回调，这里直接给提示条起计时，不然它一直不消失
         if (iptv.urlList.isEmpty()) {
             _currentIptvUrlIdx = 0
+            // 停掉上一台的流：原先只切显示不动播放器，上一台的音
+            // 视频继续播、界面显示占位频道，旧流回调还会记到它头上
+            videoPlayerState.stop()
             hideTempPanelAfterDelay()
             return
         }

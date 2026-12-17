@@ -50,10 +50,27 @@ class LeanbackVideoPlayerState(
     private var lastVideoWidth = 0
     private var lastVideoHeight = 0
 
+    // 是否已初始化（监听器已注册）：首台的 prepare 发生在组合阶段
+    // （MainContentState 构造时），比 DisposableEffect 里的
+    // initialize() 早——不支持的容器类型在 prepare 里同步报错，
+    // 监听器还没注册，错误被吞，界面黑屏无报错、不换线。prepare
+    // 前先懒初始化，initialize 本身做成幂等，DisposableEffect
+    // 再调一次是空操作
+    private var initialized = false
+
     fun prepare(url: String) {
+        if (!initialized) initialize()
         error = null
         lastErrorCode = null
         instance.prepare(url)
+    }
+
+    /** 停止播放并清掉当前流（切到无地址频道时用，见播放器 stop） */
+    fun stop() {
+        error = null
+        lastErrorCode = null
+        isReconnecting = false
+        instance.stop()
     }
 
     fun play() {
@@ -92,6 +109,8 @@ class LeanbackVideoPlayerState(
     }
 
     fun initialize() {
+        if (initialized) return
+        initialized = true
         instance.initialize()
         instance.onResolution { width, height ->
             lastVideoWidth = width
@@ -141,6 +160,7 @@ class LeanbackVideoPlayerState(
     }
 
     fun release() {
+        initialized = false
         onReadyListeners.clear()
         onErrorListeners.clear()
         onCutoffListeners.clear()

@@ -88,6 +88,22 @@ abstract class LeanbackVideoPlayer(
     abstract fun play()
 
     /**
+     * 停止播放并清掉当前流：切到无地址的占位频道、或地址是不支持的
+     * 容器类型时用。原先这两种情况都不动播放器，上一台的音视频继续
+     * 播、界面却显示新台名/报错屏，旧流的断流/错误/就绪回调还会记
+     * 到新台头上。基类先把加载超时、断流计时都取消、位置清零，子类
+     * 再停播放器本体、清媒体源
+     */
+    open fun stop() {
+        loadTimeoutJob?.cancel()
+        loadTimeoutJob = null
+        cutoffTimeoutJob?.cancel()
+        cutoffTimeoutJob = null
+        cutoffSuspendedByPause = false
+        currentPosition = -1L
+    }
+
+    /**
      * 恢复播放：把被暂停挂起的断流计时重挂上。原先只指望“位置一动
      * 计时又会重新开始”——流在后台已经死了时位置永远不动，1 秒轮询
      * 每秒报的都是同一个位置、重复上报又不重设计时，断流就永远报
@@ -158,6 +174,16 @@ abstract class LeanbackVideoPlayer(
         if (error != null && error != PlaybackException.LOAD_TIMEOUT) {
             loadTimeoutJob?.cancel()
             loadTimeoutJob = null
+        }
+        // 真出错后断流计时也要取消：原先只取消加载超时，报错后位置
+        // 不再前进、断流计时到点又同线重备，失败再报错、再等断流
+        // 计时……无限静默重试，报错屏反复闪；延迟重试/自动重调等待
+        // 期间断流计时还会抢先开火，把重试计数清零、跳过重解析。
+        // LOAD_TIMEOUT 也一样：看门狗报超时后流还没停，断流计时
+        // 不能再来补一刀。空错误只是清显示，不动计时
+        if (error != null) {
+            cutoffTimeoutJob?.cancel()
+            cutoffTimeoutJob = null
         }
     }
 

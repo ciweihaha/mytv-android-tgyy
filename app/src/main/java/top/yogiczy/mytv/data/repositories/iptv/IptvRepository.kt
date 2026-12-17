@@ -7,6 +7,7 @@ import top.yogiczy.mytv.data.entities.IptvGroup
 import top.yogiczy.mytv.data.entities.IptvGroupList
 import top.yogiczy.mytv.data.entities.IptvList
 import top.yogiczy.mytv.data.repositories.FileCacheRepository
+import top.yogiczy.mytv.data.repositories.iptv.parser.DefaultIptvParser
 import top.yogiczy.mytv.data.repositories.iptv.parser.IptvParser
 import top.yogiczy.mytv.data.utils.HttpStatusException
 import top.yogiczy.mytv.data.utils.buildGetRequest
@@ -64,7 +65,14 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
         simplify: Boolean = false,
     ): IptvGroupList {
         try {
-            val sourceData = getOrRefresh(cacheTime) {
+            // 拉到的内容先校验再写缓存：源站回 200 的错误页/停放页时
+            // 解析出 0 个有地址的频道，原先照样写进缓存顶掉好数据，
+            // 24 小时内重启和手动重试读到的都是这份坏内容。现在校验
+            // 不过按刷新失败走、旧缓存顶上（见 FileCacheRepository）
+            val sourceData = getOrRefresh(
+                cacheTime,
+                validate = { isValidIptvSource(sourceUrl, it) },
+            ) {
                 fetchSource(sourceUrl)
             }
 
@@ -167,3 +175,17 @@ internal fun migrateLegacyDomainUrls(groupList: IptvGroupList): IptvGroupList =
 internal fun simplifyTest(iptv: Iptv): Boolean {
     return iptv.name.startsWith("cctv", ignoreCase = true) || iptv.name.endsWith("卫视")
 }
+/**
+ * 拉到的直播源内容是否可用：能被 m3u/tvbox 解析器认出来、且至少有
+ * 一个带播放地址的频道。源站回 200 的 HTML 错误页/停放页/挑战页
+ * 会落到 DefaultIptvParser（两个无地址的提示条目），或解析出 0 个
+ * 有地址的频道——这种内容不能写进缓存（见 getIptvGroupList）。
+ * 解析是纯 CPU 计算，挪到 Default 线程池，和正式解析一致。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal suspend fun isValidIptvSource(sourceUrl: String, data: String): Boolean =
+    withContext(Dispatchers.Default) {
+        val parser = IptvParser.instances.firstOrNull { it.isSupport(sourceUrl, data) }
+        if (parser == null || parser is DefaultIptvParser) return@withContext false
+        parser.parse(data).any { group -> group.iptvList.any { it.urlList.isNotEmpty() } }
+    }

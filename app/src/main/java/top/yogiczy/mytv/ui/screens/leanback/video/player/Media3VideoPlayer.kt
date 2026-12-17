@@ -473,6 +473,10 @@ class LeanbackMedia3VideoPlayer(
             }
 
             else -> {
+                // 不支持的容器类型：先停掉上一条流再报错。原先只报错
+                // 不停播放器，上一台继续播、界面显示报错屏，旧流的
+                // 回调还会记到新台头上
+                stopCurrentStream()
                 triggerError(
                     PlaybackException.UNSUPPORTED_TYPE.copy(
                         errorCodeName = "${PlaybackException.UNSUPPORTED_TYPE.message}_$resolvedContentType"
@@ -484,6 +488,7 @@ class LeanbackMedia3VideoPlayer(
 
         if (mediaSource != null) {
             contentTypeAttempts[resolvedContentType] = true
+            lastResolvedContentType = resolvedContentType
             videoPlayer.setMediaSource(mediaSource)
             videoPlayer.prepare()
             triggerPrepared()
@@ -502,10 +507,31 @@ class LeanbackMedia3VideoPlayer(
      * 旧做法（同源重备），不让重连直接断掉。调用方在退避等待后调，
      * 不在这里等。
      */
+    // 当前媒体源实际用的容器类型：地址推断错、靠回退试出来的类型
+    // 也记在这里。重连重备时带上它——原先 reprepareFresh 重新按
+    // 地址推断，又回到最初推断错的类型，尝试表里两种都已标记，
+    // 最终报不支持、把本来能播的线弄死。切台/换线（公开 prepare）
+    // 时清掉、重新推断
+    private var lastResolvedContentType: Int? = null
+
+    /** 停掉当前流并清媒体源、取消排队中的延迟重试（见基类 stop） */
+    private fun stopCurrentStream() {
+        delayedRetryJob?.cancel()
+        delayedRetryJob = null
+        triggerReconnecting(false)
+        videoPlayer.stop()
+        videoPlayer.clearMediaItems()
+    }
+
+    override fun stop() {
+        super.stop()
+        stopCurrentStream()
+    }
+
     private fun reprepareFresh() {
         val uri = videoPlayer.currentMediaItem?.localConfiguration?.uri
         if (uri != null) {
-            prepare(uri)
+            prepare(uri, lastResolvedContentType)
         } else {
             videoPlayer.seekToDefaultPosition()
             videoPlayer.prepare()
@@ -787,6 +813,7 @@ class LeanbackMedia3VideoPlayer(
     @UnstableApi
     override fun prepare(url: String) {
         contentTypeAttempts.clear()
+        lastResolvedContentType = null
         behindLiveWindowRetries = 0
         ioErrorRetries = 0
         prematureEndTimestamps = emptyList()

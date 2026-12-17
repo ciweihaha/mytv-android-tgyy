@@ -19,7 +19,13 @@ class FileCacheRepositoryTest {
 
     private class TestCacheRepo(fileName: String) : FileCacheRepository(fileName) {
         suspend fun load(cacheTime: Long, refreshOp: suspend () -> String) =
-            getOrRefresh(cacheTime, refreshOp)
+            getOrRefresh(cacheTime, refreshOp = refreshOp)
+
+        suspend fun loadValidated(
+            cacheTime: Long,
+            validate: suspend (String) -> Boolean,
+            refreshOp: suspend () -> String,
+        ) = getOrRefresh(cacheTime, validate, refreshOp)
 
         suspend fun cached() = getCachedData()
     }
@@ -193,12 +199,10 @@ class FileCacheRepositoryTest {
         // 直接写也失败抛错；三条路都不应留下临时文件
         assertTrue(tempFolder.newFolder("test.txt").isDirectory)
 
-        try {
-            repo.load(0) { "fresh data" }
-            org.junit.Assert.fail("缓存位置被目录占住时写缓存应抛错")
-        } catch (_: Exception) {
-            // 预期内的写失败
-        }
+        // 写缓存失败不能丢掉刚拉到的新数据：原先把写盘异常当刷新
+        // 失败抛出去（或退回旧缓存），存储满时源永远更新不了还误导
+        // 查网络；现在只记日志、照常返回新数据
+        assertEquals("fresh data", repo.load(0) { "fresh data" })
 
         assertTrue(tempFolder.root.listFiles()?.none { it.name.endsWith(".tmp") } == true)
         assertTrue(java.io.File(tempFolder.root, "test.txt").isDirectory)
@@ -217,5 +221,52 @@ class FileCacheRepositoryTest {
 
         assertEquals("concurrent fresh data", result)
         assertEquals("concurrent fresh data", repo.cached())
+    }
+
+    @Test
+    fun `invalid refreshed content does not poison cache and stale wins`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+        repo.load(0) { "good data" }
+
+        // 源站回 200 坏内容（校验不过）：不写缓存、旧缓存顶上，
+        // 下次加载还会真去重新拉，不会 24 小时读同一份坏内容
+        val result = repo.loadValidated(0, validate = { it == "good data" }) { "<html>error</html>" }
+
+        assertEquals("good data", result)
+        assertEquals("good data", repo.cached())
+    }
+
+    @Test
+    fun `invalid refreshed content without stale cache throws`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+
+        try {
+            repo.loadValidated(0, validate = { false }) { "<html>error</html>" }
+            org.junit.Assert.fail("无旧缓存且刷新内容不合法时应抛错")
+        } catch (_: Exception) {
+            // 预期内：坏内容不进缓存、也没有旧数据可顶
+        }
+        assertEquals(null, repo.cached())
+    }
+
+    @Test
+    fun `cache with future mtime is expired`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+        repo.load(0) { "old data" }
+        // 电视时钟错乱时写下的缓存 mtime 在未来：原先永远判不过期，
+        // 连 cacheTime 为 0 的"永远刷新"都失效
+        File(tempFolder.root, "test.txt")
+            .setLastModified(System.currentTimeMillis() + 3_600_000)
+
+        assertEquals("new data", repo.load(60_000) { "new data" })
+    }
+
+    @Test
+    fun `isCacheExpired covers zero cache time and future mtime`() {
+        val now = 1_000_000L
+        assertTrue(isCacheExpired(now, now, 0))
+        assertTrue(isCacheExpired(now, now + 1, 60_000))
+        assertTrue(isCacheExpired(now, now - 60_000, 60_000))
+        assertFalse(isCacheExpired(now, now - 59_999, 60_000))
     }
 }

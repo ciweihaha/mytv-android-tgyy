@@ -70,9 +70,16 @@ abstract class FileCacheRepository(
         }
     }
 
-    protected suspend fun getOrRefresh(cacheTime: Long, refreshOp: suspend () -> String): String {
+    protected suspend fun getOrRefresh(
+        cacheTime: Long,
+        validate: suspend (String) -> Boolean = { true },
+        refreshOp: suspend () -> String,
+    ): String {
         return getOrRefresh(
-            { lastModified, _ -> System.currentTimeMillis() - lastModified >= cacheTime },
+            { lastModified, _ ->
+                isCacheExpired(System.currentTimeMillis(), lastModified, cacheTime)
+            },
+            validate,
             refreshOp,
         )
     }
@@ -89,6 +96,7 @@ abstract class FileCacheRepository(
 
     protected suspend fun getOrRefresh(
         isExpired: (lastModified: Long, cacheData: String?) -> Boolean,
+        validate: suspend (String) -> Boolean = { true },
         refreshOp: suspend () -> String,
     ): String {
         // 开头读到的旧缓存先记下来：过期时下面要丢掉它、刷新失败时又要
@@ -113,8 +121,29 @@ abstract class FileCacheRepository(
                 // 直播源空串解析出 0 个频道直接报错，节目单原文空串
                 // 解析出空列表，解析结果最少也是 "[]"
                 if (refreshed.isBlank()) throw Exception("刷新结果为空")
+                // 内容校验不过也按刷新失败走：源站回 200 的错误页/停放页/
+                // 截断数据时，状态码和非空都查不出来，原先直接写进缓存
+                // 顶掉好数据，缓存期内每次加载（含重启、手动重试）读到
+                // 的都是这份坏内容，只能等过期。现在校验不过不写缓存、
+                // 拿旧缓存顶上，下次加载还会真去重新拉
+                val valid = try {
+                    validate(refreshed)
+                } catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
+                    false
+                }
+                if (!valid) throw Exception("刷新结果内容不合法")
                 data = refreshed
-                setCacheData(data)
+                // 写缓存失败不能丢掉刚拉到的新数据：存储满/IO 错时原先
+                // 被当成刷新失败，有旧缓存就退回旧数据、没有就把写盘
+                // 异常抛给用户，误导去查网络。写不进只记日志，数据照
+                // 常用，下次加载再试着写
+                try {
+                    setCacheData(data)
+                } catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
+                    log.w("写缓存失败，本次先用新数据", ex)
+                }
             } catch (ex: Exception) {
                 // 取消不算刷新失败：刷新中途被取消时，取消异常不能被
                 // 当成普通失败拿旧缓存顶上——调用方要按取消处理，取消
@@ -136,3 +165,12 @@ abstract class FileCacheRepository(
         return data
     }
 }
+/**
+ * 缓存是否过期：cacheTime <= 0 一律过期（每次都重新拉）；文件修改时间
+ * 在未来也一律过期——电视断电后时钟错乱、NTP 校正前写下的缓存，
+ * mtime 比当前时间还晚，原先 now - mtime 为负、永远判不新鲜过期，
+ * getOrRefresh(0) 的"永远刷新"也失效，节目单停在旧日期等时钟追上。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal fun isCacheExpired(now: Long, lastModified: Long, cacheTime: Long): Boolean =
+    cacheTime <= 0 || lastModified > now || now - lastModified >= cacheTime

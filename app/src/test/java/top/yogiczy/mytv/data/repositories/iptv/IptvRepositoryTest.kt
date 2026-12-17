@@ -322,4 +322,32 @@ class IptvRepositoryTest {
             simplified = false,
         )
     }
+
+    @Test
+    fun `isValidIptvSource rejects html error page`() = runBlocking {
+        // 源站回 200 的错误页：不能写进缓存毒化 24 小时
+        assertFalse(
+            isValidIptvSource(
+                "https://example.com/live.m3u",
+                "<html><head><title>502 Bad Gateway</title></head></html>",
+            )
+        )
+    }
+
+    @Test
+    fun `isValidIptvSource accepts m3u with playable channel`() = runBlocking {
+        assertTrue(
+            isValidIptvSource(
+                "https://example.com/live.m3u",
+                "#EXTM3U\n#EXTINF:-1,CCTV-1\nhttps://example.com/cctv1.m3u8\n",
+            )
+        )
+    }
+
+    @Test
+    fun `isValidIptvSource rejects m3u without playable channel`() = runBlocking {
+        assertFalse(
+            isValidIptvSource("https://example.com/live.m3u", "#EXTM3U\n")
+        )
+    }
 }
