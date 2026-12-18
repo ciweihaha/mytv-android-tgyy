@@ -25,9 +25,14 @@ class FileCacheRepositoryTest {
             cacheTime: Long,
             validate: suspend (String) -> Boolean,
             refreshOp: suspend () -> String,
-        ) = getOrRefresh(cacheTime, validate, refreshOp)
+        ) = getOrRefresh(cacheTime, validate, refreshOp = refreshOp)
 
         suspend fun cached() = getCachedData()
+
+        suspend fun loadKeyed(cacheTime: Long, cacheKey: String, refreshOp: suspend () -> String) =
+            getOrRefresh(cacheTime, cacheKey = cacheKey, refreshOp = refreshOp)
+
+        suspend fun cachedKeyed(cacheKey: String) = getCachedData(cacheKey)
     }
 
     @Before
@@ -259,6 +264,68 @@ class FileCacheRepositoryTest {
             .setLastModified(System.currentTimeMillis() + 3_600_000)
 
         assertEquals("new data", repo.load(60_000) { "new data" })
+    }
+
+    @Test
+    fun `cache bound to source is not reused for another source`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+        repo.loadKeyed(0, "https://a.example/list.m3u") { "source A data" }
+
+        // 换源后缓存还在有效期内：原先直接沿用旧源数据不刷新；
+        // 绑了源地址后对不上，必须重新拉新源
+        var refreshAttempted = false
+        val result = repo.loadKeyed(60_000, "https://b.example/list.m3u") {
+            refreshAttempted = true
+            "source B data"
+        }
+
+        assertEquals("source B data", result)
+        assertTrue(refreshAttempted)
+        assertEquals("source B data", repo.cachedKeyed("https://b.example/list.m3u"))
+        assertEquals(null, repo.cachedKeyed("https://a.example/list.m3u"))
+    }
+
+    @Test
+    fun `refresh failure does not fall back to another source cache`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+        repo.loadKeyed(0, "https://a.example/list.m3u") { "source A data" }
+
+        // 新源拉取失败时不能拿旧源缓存顶上：那是别的源的频道单，
+        // 显示出来只会误导；没有同源旧缓存就如实抛错
+        try {
+            repo.loadKeyed(0, "https://b.example/list.m3u") {
+                throw RuntimeException("network down")
+            }
+            org.junit.Assert.fail("别源缓存不能顶上，应抛错")
+        } catch (ex: RuntimeException) {
+            assertEquals("network down", ex.message)
+        }
+    }
+
+    @Test
+    fun `legacy cache without source header is accepted once`() = runBlocking {
+        val repo = TestCacheRepo("test.txt")
+        // 旧版本写的无头缓存认一次：升级后源临时挂了还能看旧频道单，
+        // 不必第一次加载就必须联网；被刷新覆盖后就带头绑源了
+        File(tempFolder.root, "test.txt").writeText("legacy data")
+
+        assertEquals("legacy data", repo.cachedKeyed("https://a.example/list.m3u"))
+        assertEquals("legacy data", repo.cached())
+        repo.loadKeyed(0, "https://a.example/list.m3u") { "fresh data" }
+        assertEquals(null, repo.cachedKeyed("https://b.example/list.m3u"))
+    }
+
+    @Test
+    fun `encode and decode cache data round trip`() {
+        val encoded = encodeCacheData("https://a.example/list.m3u?token=secret", "body\nline2")
+        // 源地址只存哈希，带 token 的地址不落盘明文
+        assertFalse(encoded.contains("secret"))
+        assertEquals("body\nline2", decodeCacheData("https://a.example/list.m3u?token=secret", encoded))
+        assertEquals(null, decodeCacheData("https://b.example/list.m3u", encoded))
+        // 不绑源读法剥掉文件头，正文不带头泄出去
+        assertEquals("body\nline2", decodeCacheData(null, encoded))
+        assertEquals("plain", encodeCacheData(null, "plain"))
+        assertEquals(null, decodeCacheData("k", null))
     }
 
     @Test

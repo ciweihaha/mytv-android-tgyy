@@ -69,9 +69,14 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
             // 解析出 0 个有地址的频道，原先照样写进缓存顶掉好数据，
             // 24 小时内重启和手动重试读到的都是这份坏内容。现在校验
             // 不过按刷新失败走、旧缓存顶上（见 FileCacheRepository）
+            // 缓存绑源地址：换源时设置页会清缓存，但旧源的在途刷新
+            // 可能在清完之后才把旧数据写回，新源读到旧频道单还在
+            // 有效期内不刷新。绑上地址后对不上就按无缓存重新拉，
+            // 刷新失败顶上的也只会是同源旧缓存（见 FileCacheRepository）
             val sourceData = getOrRefresh(
                 cacheTime,
                 validate = { isValidIptvSource(sourceUrl, it) },
+                cacheKey = sourceUrl,
             ) {
                 fetchSource(sourceUrl)
             }

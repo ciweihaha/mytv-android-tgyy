@@ -21,6 +21,7 @@ import top.yogiczy.mytv.data.entities.Epg
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.EpgProgramme
 import top.yogiczy.mytv.data.entities.EpgProgrammeList
+import top.yogiczy.mytv.data.repositories.decodeCacheData
 import top.yogiczy.mytv.data.repositories.epg.fetcher.EpgFetcher
 import top.yogiczy.mytv.data.utils.HttpStatusException
 import java.io.BufferedReader
@@ -380,7 +381,8 @@ class EpgRepositoryTest {
         assertEquals(1, result.size)
         val cacheFile = File(tempFolder.root, "epg.json")
         assertTrue(cacheFile.exists())
-        assertEquals(result, decodeEpgListOrNull(cacheFile.readText()))
+        // 缓存文件带来源标识头（绑节目单地址+过滤集），剥头后才是 JSON 正文
+        assertEquals(result, decodeEpgListOrNull(decodeCacheData(null, cacheFile.readText())))
     }
 
     @Test
@@ -1252,6 +1254,16 @@ class EpgRepositoryTest {
         )
 
         assertEquals(0, result.size)
+    }
+
+    @Test
+    fun `epgCacheKey changes with url and filter set but not order`() {
+        // 节目单缓存绑地址+过滤集：换直播源后过滤集变了，旧解析结果
+        // 不能沿用；频道顺序/大小写/重复变化不该误判成新过滤集
+        val base = epgCacheKey("https://e.example/epg.xml", listOf("CCTV-1", "cctv1"))
+        assertEquals(base, epgCacheKey("https://e.example/epg.xml", listOf("cctv1", "CCTV-1", "cctv1")))
+        assertTrue(base != epgCacheKey("https://e.example/epg.xml", listOf("CCTV-1", "cctv1", "湖南卫视")))
+        assertTrue(base != epgCacheKey("https://f.example/epg.xml", listOf("CCTV-1", "cctv1")))
     }
 
     @Test

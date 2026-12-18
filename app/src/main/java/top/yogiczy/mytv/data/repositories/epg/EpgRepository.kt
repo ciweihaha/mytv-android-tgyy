@@ -207,6 +207,18 @@ private fun isSameDay(first: Long, second: Long): Boolean {
 }
 
 /**
+ * 节目单解析结果缓存的来源标识：节目单地址 + 频道过滤集。解析结果
+ * 是按过滤集裁过的，换直播源或开关精简模式后过滤集变了、节目单
+ * 地址却没变，原先同日缓存直接沿用，新台的节目单整天缺失；绑上
+ * 过滤集后对不上就重新解析。过滤集排序去重再拼，频道顺序变化
+ * 不误判。顶层函数方便单元测试直接调用。
+ */
+internal fun epgCacheKey(xmlUrl: String, filteredChannels: List<String>): String =
+    xmlUrl + "\n" + filteredChannels
+        .map { it.lowercase(Locale.ROOT) }
+        .distinct().sorted().joinToString("\n")
+
+/**
  * 节目单获取
  */
 class EpgRepository : FileCacheRepository("epg.json") {
@@ -527,7 +539,7 @@ class EpgRepository : FileCacheRepository("epg.json") {
                 // 源过期只剩昨天数据）时不等时间点、直接走下面的刷新：
                 // 不拉就一直是空节目单，要等阈值过了才恢复；拉一次比空
                 // 着强，刷新时主源过期还会试备用源
-                val cached = cachedEpgBeforeThreshold(getCachedData())
+                val cached = cachedEpgBeforeThreshold(getCachedData(epgCacheKey(xmlUrl, filteredChannels)))
                 if (cached != null && hasLiveProgramme(cached)) {
                     log.d("未到时间点，不刷新节目单，沿用缓存")
                     return@withContext cached
@@ -539,7 +551,7 @@ class EpgRepository : FileCacheRepository("epg.json") {
             // 又解回来：解析出的对象编成 JSON 写缓存、随即又反序列化，
             // 白走一趟完整编解码（约 400KB）；只有缓存命中路径才走 JSON 解码
             var parsedOnRefresh: EpgList? = null
-            val xmlJson = getOrRefresh({ lastModified, cacheData ->
+            val xmlJson = getOrRefresh(cacheKey = epgCacheKey(xmlUrl, filteredChannels), isExpired = { lastModified, cacheData ->
                 // 强制刷新时缓存一律算过期：直接重新拉取，不读旧缓存
                 if (forceRefresh) return@getOrRefresh true
                 // 同天但解不开的缓存也算过期：截断的缓存若只按日期判

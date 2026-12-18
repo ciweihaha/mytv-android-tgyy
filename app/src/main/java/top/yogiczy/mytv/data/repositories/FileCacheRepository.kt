@@ -7,6 +7,7 @@ import top.yogiczy.mytv.AppGlobal
 import top.yogiczy.mytv.utils.Logger
 import top.yogiczy.mytv.utils.readTextLimited
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * 用于将数据缓存至本地
@@ -21,7 +22,7 @@ abstract class FileCacheRepository(
     private val log = Logger.create(javaClass.simpleName)
     private fun getCacheFile() = File(AppGlobal.cacheDir, fileName)
 
-    private suspend fun getCacheData(): String? = withContext(Dispatchers.IO) {
+    private suspend fun getCacheData(cacheKey: String? = null): String? = withContext(Dispatchers.IO) {
         val file = getCacheFile()
         if (!file.exists()) return@withContext null
         // 读不到就按无缓存处理：换源时清缓存（删文件）可能正好撞上另一路
@@ -31,7 +32,7 @@ abstract class FileCacheRepository(
         try {
             // 封顶读：缓存被写坏/换成超大文件时按无缓存处理，
             // 不能无上限整份读进内存（节目单缓存真实量级几 MB）
-            file.readTextLimited(MAX_CACHE_BYTES)
+            decodeCacheData(cacheKey, file.readTextLimited(MAX_CACHE_BYTES))
         } catch (ex: Exception) {
             log.w("读取缓存失败，按无缓存处理", ex)
             null
@@ -41,14 +42,15 @@ abstract class FileCacheRepository(
     /**
      * 只读本地缓存，不触发刷新：供"未到刷新时间点"等场景直接用旧数据
      */
-    protected suspend fun getCachedData(): String? = getCacheData()
+    protected suspend fun getCachedData(cacheKey: String? = null): String? = getCacheData(cacheKey)
 
     /**
      * 缓存文件的最后修改时间：供调用方判断缓存是否当天有效，不用为此再读一遍文件
      */
     protected fun getCacheLastModified(): Long = getCacheFile().lastModified()
 
-    private suspend fun setCacheData(data: String) = withContext(Dispatchers.IO) {
+    private suspend fun setCacheData(data: String, cacheKey: String? = null) = withContext(Dispatchers.IO) {
+        val stored = encodeCacheData(cacheKey, data)
         val file = getCacheFile()
         // 原子写：先写唯一临时文件再改名，写一半被杀也不会留下截断的
         // 缓存；否则下次加载读到半截数据，解析失败要等缓存过期才恢复
@@ -58,11 +60,11 @@ abstract class FileCacheRepository(
         // 文件永远是完整的
         val tempFile = File.createTempFile("${file.name}_", ".tmp", file.parentFile)
         try {
-            tempFile.writeText(data)
+            tempFile.writeText(stored)
             if (!tempFile.renameTo(file)) {
                 // 改名失败时回退到直接写（至少新数据能落盘）
                 tempFile.delete()
-                file.writeText(data)
+                file.writeText(stored)
             }
         } catch (ex: Exception) {
             tempFile.delete()
@@ -73,6 +75,7 @@ abstract class FileCacheRepository(
     protected suspend fun getOrRefresh(
         cacheTime: Long,
         validate: suspend (String) -> Boolean = { true },
+        cacheKey: String? = null,
         refreshOp: suspend () -> String,
     ): String {
         return getOrRefresh(
@@ -80,6 +83,7 @@ abstract class FileCacheRepository(
                 isCacheExpired(System.currentTimeMillis(), lastModified, cacheTime)
             },
             validate,
+            cacheKey,
             refreshOp,
         )
     }
@@ -97,6 +101,7 @@ abstract class FileCacheRepository(
     protected suspend fun getOrRefresh(
         isExpired: (lastModified: Long, cacheData: String?) -> Boolean,
         validate: suspend (String) -> Boolean = { true },
+        cacheKey: String? = null,
         refreshOp: suspend () -> String,
     ): String {
         // 开头读到的旧缓存先记下来：过期时下面要丢掉它、刷新失败时又要
@@ -104,7 +109,7 @@ abstract class FileCacheRepository(
         // epg.xml 动辄几百 KB 到几 MB，白白多一次大文件读；现在直接
         // 用开头那份。只有开头没读到东西时才再读一次——并发的另一路
         // 刷新可能刚把文件写好，那份新的完整缓存仍值得捡回来
-        val cachedData = getCacheData()
+        val cachedData = getCacheData(cacheKey)
         var data = cachedData
 
         if (isExpired(getCacheFile().lastModified(), data)) {
@@ -139,7 +144,7 @@ abstract class FileCacheRepository(
                 // 异常抛给用户，误导去查网络。写不进只记日志，数据照
                 // 常用，下次加载再试着写
                 try {
-                    setCacheData(data)
+                    setCacheData(data, cacheKey)
                 } catch (ex: Exception) {
                     if (ex is CancellationException) throw ex
                     log.w("写缓存失败，本次先用新数据", ex)
@@ -153,7 +158,7 @@ abstract class FileCacheRepository(
                 // 刷新失败时用旧缓存顶上（若有）：源服务器临时故障也不至于
                 // 无频道可看；换源时调用方已先清缓存，所以旧缓存只可能是
                 // 同源的。注意不重写缓存文件：时间戳不变，下次加载仍会重试刷新
-                val staleData = if (!cachedData.isNullOrBlank()) cachedData else getCacheData()
+                val staleData = if (!cachedData.isNullOrBlank()) cachedData else getCacheData(cacheKey)
                 if (!staleData.isNullOrBlank()) {
                     log.w("刷新失败，使用旧缓存", ex)
                     return staleData
@@ -174,3 +179,44 @@ abstract class FileCacheRepository(
  */
 internal fun isCacheExpired(now: Long, lastModified: Long, cacheTime: Long): Boolean =
     cacheTime <= 0 || lastModified > now || now - lastModified >= cacheTime
+
+private const val CACHE_KEY_HEADER_PREFIX = "mytv-cache-key:"
+
+/**
+ * 缓存绑定来源标识：缓存文件只有一个（iptv.txt / epg.json），原先不记
+ * 这份数据是哪个源的——换源时靠调用方先删文件，但旧源的在途刷新可能
+ * 在删除之后才写回，新源随后读到的就是旧源数据、还在有效期内不刷新；
+ * 节目单更隐蔽：解析结果按当时的频道过滤集存，换直播源（或开关精简
+ * 模式）后节目单地址没变、没人清 epg.json，同日有正在播节目就直接
+ * 沿用，新台的节目单整天缺失。写入时在文件头记来源标识的 SHA-256，
+ * 读取时对不上就按无缓存处理、走刷新；刷新失败的旧缓存顶上也只认
+ * 同源的那份。标识只存哈希，源地址（可能带 token）不落盘明文。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal fun encodeCacheData(cacheKey: String?, data: String): String =
+    if (cacheKey == null) data
+    else "$CACHE_KEY_HEADER_PREFIX${cacheKeyHash(cacheKey)}\n$data"
+
+/**
+ * 读缓存时核对来源标识：标识对上剥掉文件头返回正文，对不上返回
+ * null 按无缓存处理。旧版本写的无头缓存例外认一次：它写下时用的
+ * 就是当时当前源，升级后换源仍会先清缓存，不会串；若直接作废，
+ * 升级后第一次加载必须联网拉，源临时挂了连旧频道单都看不了。
+ * 无头缓存被刷新覆盖后就带头了，之后严格绑源。不传标识的读法
+ * （只判缓存新不新鲜的预下载判断）照样剥头，正文不带头泄出去。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal fun decodeCacheData(cacheKey: String?, raw: String?): String? {
+    if (raw == null) return null
+    if (!raw.startsWith(CACHE_KEY_HEADER_PREFIX)) return raw
+    val newline = raw.indexOf('\n')
+    if (newline < 0) return null
+    val storedHash = raw.substring(CACHE_KEY_HEADER_PREFIX.length, newline).trim()
+    if (cacheKey != null && storedHash != cacheKeyHash(cacheKey)) return null
+    return raw.substring(newline + 1)
+}
+
+private fun cacheKeyHash(cacheKey: String): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest(cacheKey.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
