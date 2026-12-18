@@ -67,6 +67,31 @@ class HttpServerAuthTest {
     }
 
     @Test
+    fun `throttle is per client not global`() {
+        // 一台设备连错 5 次只节流它自己，主人自己的手机不受连累
+        val now = 1_000_000L
+        val attempts = mutableMapOf<String, ArrayDeque<Long>>()
+        repeat(5) { recordAuthFailure(attempts, "192.168.1.50", now - it * 1000L) }
+        assertTrue(isAuthThrottledForClient(attempts, "192.168.1.50", now))
+        assertFalse(isAuthThrottledForClient(attempts, "192.168.1.7", now))
+        // 窗口滑过去后旧记录清掉、空桶移除，表不无限长
+        assertFalse(isAuthThrottledForClient(attempts, "192.168.1.50", now + 61_000L))
+        assertTrue(attempts.isEmpty())
+    }
+
+    @Test
+    fun `stale upload temp only matches old temp files`() {
+        val now = 10_000_000L
+        val hour = 60L * 60 * 1000
+        assertTrue(isStaleUploadTempFile("uploaded_apk_123.apk", now - hour - 1, now))
+        // 正在传的临时文件 mtime 是新的，不误删
+        assertFalse(isStaleUploadTempFile("uploaded_apk_123.apk", now - 1000, now))
+        // 正式文件不匹配模式，永不被清
+        assertFalse(isStaleUploadTempFile("uploaded_apk.apk", now - hour - 1, now))
+        assertFalse(isStaleUploadTempFile("epg.json", now - hour - 1, now))
+    }
+
+    @Test
     fun `attempt exactly at window edge does not count`() {
         val now = 1_000_000L
         // 正好 60 秒前的失败已滑出窗口：5 次也不节流；若 < 写成 <=，这里会误判节流

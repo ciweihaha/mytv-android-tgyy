@@ -172,6 +172,23 @@ internal fun nextPrematureEndRetry(
     now: Long,
     windowMs: Long,
     maxRetries: Int,
+): Pair<List<Long>, Boolean> = nextWindowedRetry(previous, now, windowMs, maxRetries)
+
+/**
+ * 窗口内重试计数（过早播完、瞬时网络错、直播位置落后共用）：把本次
+ * 失败计入、清掉窗口外的旧记录，窗口内累计超过上限就放弃。计数
+ * 只按时间窗口衰减、READY 不清零——原先瞬时网络错与位置落后的计数
+ * 每次 READY 就清零，一条播几秒就报错、重试又播几秒的半死线路
+ * 永远攒不到上限，永不换线、永不自动重调，画面几秒一冻无限循环；
+ * 凤凰过早播完早就是窗口计数（见 nextPrematureEndRetry），这两路
+ * 跟上。播稳超过窗口后偶尔一次抖动，旧记录已滑出窗口、重新数，
+ * 不会被判死刑。顶层函数方便单元测试直接调用。
+ */
+internal fun nextWindowedRetry(
+    previous: List<Long>,
+    now: Long,
+    windowMs: Long,
+    maxRetries: Int,
 ): Pair<List<Long>, Boolean> {
     val kept = previous.filter { now - it <= windowMs } + now
     return kept to (kept.size > maxRetries)
@@ -206,13 +223,14 @@ internal fun isTransientIoError(errorCode: Int): Boolean =
         errorCode == Media3PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
 
 /**
- * 瞬时网络错该不该在同一条线路上再试一次：是瞬时网络错、且这条
- * 线路上已经试过的次数还没到上限。retriesSoFar 是这条线路上已经
- * 试过的次数。
+ * 瞬时网络错该不该在同一条线路上再试一次：是瞬时网络错、且计数
+ * 窗口内已经试过的次数还没到上限。retriesInWindow 是窗口内已重试
+ * 次数（调用方先按 nextWindowedRetry 的窗口口径清掉旧记录再数），
+ * 不是这条线路一生试过的总次数——播稳超过窗口后计数自然归零。
  * 顶层函数方便单元测试直接调用。
  */
-internal fun shouldRetryTransientIoError(errorCode: Int, retriesSoFar: Int): Boolean =
-    isTransientIoError(errorCode) && retriesSoFar < LeanbackMedia3VideoPlayer.MAX_IO_ERROR_RETRIES
+internal fun shouldRetryTransientIoError(errorCode: Int, retriesInWindow: Int): Boolean =
+    isTransientIoError(errorCode) && retriesInWindow < LeanbackMedia3VideoPlayer.MAX_IO_ERROR_RETRIES
 
 /**
  * 第几次延迟重试前等多久：第 1 次 1 秒、第 2 次 2 秒、第 3 次 3 秒、
@@ -235,13 +253,14 @@ internal fun retryDelayMs(retryNumber: Int): Long = when {
 
 /**
  * 直播位置落后该不该在同一条线路上再试一次：是 BEHIND_LIVE_WINDOW、
- * 且这条线路上已经试过的次数还没到上限（MAX_BEHIND_LIVE_WINDOW_RETRIES = 5，
- * 最多重试 5 次，与瞬时网络错同档）。调用处先判后加，入参是“已重试次数”。
- * 顶层函数方便单元测试直接调用，锁死上限；同款写法见瞬时网络错那支。
+ * 且计数窗口内已经试过的次数还没到上限（MAX_BEHIND_LIVE_WINDOW_RETRIES = 5，
+ * 最多重试 5 次，与瞬时网络错同档）。调用处先判后加，入参是“窗口内
+ * 已重试次数”。顶层函数方便单元测试直接调用，锁死上限；同款写法见
+ * 瞬时网络错那支。
  */
-internal fun shouldRetryBehindLiveWindow(errorCode: Int, retriesSoFar: Int): Boolean =
+internal fun shouldRetryBehindLiveWindow(errorCode: Int, retriesInWindow: Int): Boolean =
     errorCode == Media3PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
-        retriesSoFar < LeanbackMedia3VideoPlayer.MAX_BEHIND_LIVE_WINDOW_RETRIES
+        retriesInWindow < LeanbackMedia3VideoPlayer.MAX_BEHIND_LIVE_WINDOW_RETRIES
 
 @OptIn(UnstableApi::class)
 class LeanbackMedia3VideoPlayer(
@@ -282,17 +301,21 @@ class LeanbackMedia3VideoPlayer(
     private val renderedFrameCount = AtomicInteger(0)
 
     /**
-     * 直播位置落后重试计数：BEHIND_LIVE_WINDOW 原先无条件 seek + prepare
-     * 死循环——过期不再更新的 HLS 列表会永远缓冲在同一条线路上，既不
-     * 显示错误也不切下一条线路；超过上限就上报错误走正常换线流程
+     * 直播位置落后重试计数（时间戳列表，60 秒窗口）：BEHIND_LIVE_WINDOW
+     * 原先无条件 seek + prepare 死循环——过期不再更新的 HLS 列表会永远
+     * 缓冲在同一条线路上，既不显示错误也不切下一条线路；窗口内超过
+     * 上限就上报错误走正常换线流程。READY 不清零（见 nextWindowedRetry）：
+     * 播几秒又落后的半死线路靠 READY 清零永远攒不到上限
      */
-    private var behindLiveWindowRetries = 0
+    private var behindLiveWindowRetryTimestamps: List<Long> = emptyList()
 
     /**
-     * 瞬时网络错重试计数：与 BEHIND_LIVE_WINDOW 同模式——同一条线路
-     * 最多重试 5 次，播稳（READY）后清零；超限上报原始错误走正常换线流程
+     * 瞬时网络错重试计数（时间戳列表，60 秒窗口）：与 BEHIND_LIVE_WINDOW
+     * 同模式——窗口内最多重试 5 次，READY 不清零、只按窗口衰减（见
+     * nextWindowedRetry）；超限上报原始错误走正常换线流程。切台/换线
+     * （公开 prepare）与释放时清零
      */
-    private var ioErrorRetries = 0
+    private var ioErrorRetryTimestamps: List<Long> = emptyList()
 
     /**
      * 就绪时是不是直播流（时长未知）：直播流播完的判断用。每次
@@ -323,6 +346,13 @@ class LeanbackMedia3VideoPlayer(
     companion object {
         const val MAX_BEHIND_LIVE_WINDOW_RETRIES = 5
         const val MAX_IO_ERROR_RETRIES = 5
+
+        /**
+         * 瞬时网络错/直播位置落后重试的计数窗口：60 秒内的失败才累计，
+         * 窗口外的旧记录清掉（见 nextWindowedRetry）；与过早播完同窗口。
+         * 播稳超过一分钟后偶尔一次抖动重新数，不和旧记录叠加判死刑
+         */
+        const val ERROR_RETRY_WINDOW_MS = 60_000L
 
         /**
          * 直播流播完在同一条线路上最多重拉几次：100 次（见
@@ -551,10 +581,18 @@ class LeanbackMedia3VideoPlayer(
             // 几毫秒内就烧完上限、直接报 BEHIND_LIVE_WINDOW；列表跳变
             // （票据轮换那一下）一般一两秒就恢复，等一等再重拉才有意义
             if (ex.errorCode == Media3PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-                // 先判后加：behindLiveWindowRetries 是“已重试次数”，没到
-                // 上限（5 次）才再试一次；到上限才上报原始错误走换线
-                if (shouldRetryBehindLiveWindow(ex.errorCode, behindLiveWindowRetries)) {
-                    behindLiveWindowRetries++
+                // 窗口计数：先把本次失败计入 60 秒窗口（旧记录滑出），
+                // 窗口内累计没超过上限（5 次）才再试一次；超过才上报
+                // 原始错误走换线。READY 不清零，播几秒又落后的半死
+                // 线路也能攒满上限（见 nextWindowedRetry）
+                val (streak, giveUp) = nextWindowedRetry(
+                    behindLiveWindowRetryTimestamps,
+                    SystemClock.elapsedRealtime(),
+                    ERROR_RETRY_WINDOW_MS,
+                    MAX_BEHIND_LIVE_WINDOW_RETRIES,
+                )
+                behindLiveWindowRetryTimestamps = streak
+                if (!giveUp && shouldRetryBehindLiveWindow(ex.errorCode, streak.size - 1)) {
                     // 内部重试只显示缓冲、不弹“正在重连…”：中继变慢时
                     // 这类重试很频繁，弹重连会让用户觉得一直在断线；
                     // 只有上层自动重调（重拉新链接）才显示“正在重连…”
@@ -566,14 +604,14 @@ class LeanbackMedia3VideoPlayer(
                     cancelLoadTimeout()
                     delayedRetryJob?.cancel()
                     delayedRetryJob = coroutineScope.launch {
-                        delay(retryDelayMs(behindLiveWindowRetries))
+                        delay(retryDelayMs(streak.size))
                         // 全新媒体源重备（见 reprepareFresh）：旧列表已过期，
                         // 同源重备拉到的还是过期分片；新源重新拉列表拿新票据。
                         // prepare(uri) 里已重启加载超时 watchdog，不再另调。
                         reprepareFresh()
                     }
                 } else {
-                    behindLiveWindowRetries = 0
+                    behindLiveWindowRetryTimestamps = emptyList()
                     triggerReconnecting(false)
                     triggerError(
                         PlaybackException(ex.errorCodeName, ex.errorCode)
@@ -588,8 +626,17 @@ class LeanbackMedia3VideoPlayer(
             // 完；第 1 次等 1 秒、第 2 次等 2 秒、第 3 次等 3 秒、第 4 次
             // 等 5 秒、第 5 次等 8 秒再重拉，给上游恢复时间
             else if (isTransientIoError(ex.errorCode)) {
-                if (shouldRetryTransientIoError(ex.errorCode, ioErrorRetries)) {
-                    ioErrorRetries++
+                // 窗口计数同位置落后那路：READY 不清零，播几秒就报错的
+                // 半死线路在 60 秒窗口内攒满 5 次就上报换线，不再无限
+                // 几秒一冻（见 nextWindowedRetry）
+                val (streak, giveUp) = nextWindowedRetry(
+                    ioErrorRetryTimestamps,
+                    SystemClock.elapsedRealtime(),
+                    ERROR_RETRY_WINDOW_MS,
+                    MAX_IO_ERROR_RETRIES,
+                )
+                ioErrorRetryTimestamps = streak
+                if (!giveUp && shouldRetryTransientIoError(ex.errorCode, streak.size - 1)) {
                     // 同位置落后那路：内部重试只显示缓冲、不弹“正在重连…”
                     triggerBuffering(true)
                     // 排队前先取消旧看门狗：同直播位置落后那路，退避等待
@@ -598,14 +645,14 @@ class LeanbackMedia3VideoPlayer(
                     cancelLoadTimeout()
                     delayedRetryJob?.cancel()
                     delayedRetryJob = coroutineScope.launch {
-                        delay(retryDelayMs(ioErrorRetries))
+                        delay(retryDelayMs(streak.size))
                         // 全新媒体源重备（见 reprepareFresh）：403/404 是票据
                         // 过期，旧源重备拉到的还是过期分片；新源重新拉列表
                         // 拿新票据。prepare(uri) 里已重启加载超时 watchdog。
                         reprepareFresh()
                     }
                 } else {
-                    ioErrorRetries = 0
+                    ioErrorRetryTimestamps = emptyList()
                     triggerReconnecting(false)
                     triggerError(
                         PlaybackException(ex.errorCodeName, ex.errorCode)
@@ -636,10 +683,11 @@ class LeanbackMedia3VideoPlayer(
                 triggerError(null)
                 triggerBuffering(true)
             } else if (playbackState == Player.STATE_READY) {
-                // 播起来了：位置落后计数和瞬时网络错计数清零，下次再出错重新数；
-                // 挂起的延迟重试任务也取消（已播稳就不需要它了），重连提示清掉
-                behindLiveWindowRetries = 0
-                ioErrorRetries = 0
+                // 播起来了：挂起的延迟重试任务取消（已播稳就不需要它了），
+                // 重连提示清掉。位置落后/瞬时网络错的窗口计数不清零——
+                // 播几秒就报错的半死线路每次重试都会 READY，清零等于
+                // 无限重试、永不换线；计数只按 60 秒窗口衰减，播稳超过
+                // 窗口后自然重新数（见 nextWindowedRetry）
                 // 记是不是直播流：直播流播完的判断用
                 // （时长未知即直播流；点播有总时长，不报）
                 readyAsLive = videoPlayer.duration == C.TIME_UNSET
@@ -799,6 +847,8 @@ class LeanbackMedia3VideoPlayer(
     override fun release() {
         delayedRetryJob?.cancel()
         delayedRetryJob = null
+        behindLiveWindowRetryTimestamps = emptyList()
+        ioErrorRetryTimestamps = emptyList()
         prematureEndTimestamps = emptyList()
         triggerReconnecting(false)
         updatePositionJob?.cancel()
@@ -814,8 +864,8 @@ class LeanbackMedia3VideoPlayer(
     override fun prepare(url: String) {
         contentTypeAttempts.clear()
         lastResolvedContentType = null
-        behindLiveWindowRetries = 0
-        ioErrorRetries = 0
+        behindLiveWindowRetryTimestamps = emptyList()
+        ioErrorRetryTimestamps = emptyList()
         prematureEndTimestamps = emptyList()
         delayedRetryJob?.cancel()
         delayedRetryJob = null

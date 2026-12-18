@@ -2,6 +2,7 @@ package top.yogiczy.mytv.ui.utils
 
 import android.content.Context
 import android.widget.Toast
+import com.koushikdutta.async.AsyncNetworkSocket
 import com.koushikdutta.async.AsyncServer
 import com.koushikdutta.async.http.body.JSONObjectBody
 import com.koushikdutta.async.http.body.MultipartFormDataBody
@@ -33,8 +34,10 @@ import java.net.SocketException
 
 /**
  * 局域网访问码：6 位数字，进程每次启动重新生成，显示在设置页"更多"里。
- * 网页端修改设置与上传安装包时，必须在请求头 X-Auth-Token 里带上它，
- * 否则返回 401。只读接口（查看设置、日志）不设限。
+ * 网页端查看/修改设置与上传安装包时，必须在请求头 X-Auth-Token 里
+ * 带上它，否则返回 401。查看设置也要码：响应里有直播源/节目单地址
+ * 与整份日志历史，原先不设限，局域网内任何设备都能直接读走；网页端
+ * 每个请求本来就带码、401 时会弹窗重输，查看加码不影响使用。
  * 顶层函数与 HttpServer 对象无关，方便单元测试直接调用。
  */
 // 访问码守着写接口，用密码学安全的随机源生成：Kotlin 的默认随机
@@ -64,6 +67,39 @@ internal fun isAuthThrottled(
 ): Boolean = failedAttempts.count { now - it < windowMs } >= limit
 
 /**
+ * 访问码节流按来源设备分开记：原先全局一个计数，局域网里任何设备
+ * 连错 5 次就把所有人（含主人自己的手机）一起节流一分钟，攻击者
+ * 每分钟错 5 次就能让网页端永远进不去。按来源 IP 分桶后，错的是
+ * 谁节流谁。attemptsByClient 是调用方持有的可变表，本函数顺手清
+ * 掉窗口外的旧记录与空桶，表不会无限长。顶层函数方便单元测试
+ * 直接调用。
+ */
+internal fun isAuthThrottledForClient(
+    attemptsByClient: MutableMap<String, ArrayDeque<Long>>,
+    clientKey: String,
+    now: Long,
+    limit: Int = 5,
+    windowMs: Long = 60_000L,
+): Boolean {
+    val iterator = attemptsByClient.entries.iterator()
+    while (iterator.hasNext()) {
+        val entry = iterator.next()
+        entry.value.removeAll { now - it >= windowMs }
+        if (entry.value.isEmpty()) iterator.remove()
+    }
+    return isAuthThrottled(attemptsByClient[clientKey].orEmpty(), now, limit, windowMs)
+}
+
+/** 记一次某来源设备的访问码失败（见 isAuthThrottledForClient）。 */
+internal fun recordAuthFailure(
+    attemptsByClient: MutableMap<String, ArrayDeque<Long>>,
+    clientKey: String,
+    now: Long,
+) {
+    attemptsByClient.getOrPut(clientKey) { ArrayDeque() }.addLast(now)
+}
+
+/**
  * 上传安装包的大小上限：512 MiB。没有上限时一次超大上传能把电视
  * 存储写满；正常安装包远小于这个数。设置接口的请求体只有几个
  * 字段，64 KiB 足够，超了直接拒绝，不让超大请求体占内存。
@@ -80,6 +116,25 @@ internal fun isUploadSizeExceeded(
 
 internal fun isRequestBodyTooLarge(contentLength: Long?, maxBytes: Long): Boolean =
     contentLength != null && contentLength > maxBytes
+
+/**
+ * 上传临时文件残留判定：每次上传写独立临时文件（uploaded_apk_*.apk），
+ * 中途断开时 end 回调不触发、临时文件没人删，几次失败上传就能在
+ * 缓存目录里攒下几个几十 MB 的残包。上传开始前清掉超过 1 小时的
+ * 残留——正在传的那个文件刚写、mtime 是新的，不会被误删；正式文件
+ * uploaded_apk.apk 不带下划线后缀段，不匹配这个模式、不会被清。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal const val STALE_UPLOAD_TEMP_MAX_AGE_MS: Long = 60L * 60 * 1000
+
+internal fun isStaleUploadTempFile(
+    fileName: String,
+    lastModified: Long,
+    now: Long,
+    maxAgeMs: Long = STALE_UPLOAD_TEMP_MAX_AGE_MS,
+): Boolean =
+    fileName.startsWith("uploaded_apk_") && fileName.endsWith(".apk") &&
+        now - lastModified > maxAgeMs
 
 /**
  * 网页端设置值：空串/空白串保留当前值。optString 已处理缺失字段与 JSON
@@ -134,7 +189,7 @@ object HttpServer : Loggable() {
 
     /**
      * 本次启动的网页端访问码（6 位数字）：设置页"更多"里显示；网页端
-     * 修改设置与上传安装包时在请求头 X-Auth-Token 里带上它。应用重启后更换。
+     * 查看/修改设置与上传安装包时在请求头 X-Auth-Token 里带上它。应用重启后更换。
      */
     val accessCode: String by lazy { generateAccessCode() }
 
@@ -151,31 +206,47 @@ object HttpServer : Loggable() {
     private var isStarted = false
 
     private val authLock = Any()
-    private val failedAuthAttempts = ArrayDeque<Long>()
+    private val failedAuthAttemptsByClient = mutableMapOf<String, ArrayDeque<Long>>()
 
     /**
-     * 写接口的鉴权门：60 秒内失败 5 次后直接返回 429，直到窗口滑过去；
-     * 访问码不对返回 401 并记一次失败。返回 false 时调用方直接 return。
+     * 接口的鉴权门：同一来源设备 60 秒内失败 5 次后直接返回 429，
+     * 直到窗口滑过去；访问码不对返回 401 并记一次失败。节流按来源
+     * IP 分开（见 isAuthThrottledForClient），别人连错不连累主人。
+     * 返回 false 时调用方直接 return。
      */
     private fun checkAuth(
         request: AsyncHttpServerRequest,
         response: AsyncHttpServerResponse,
     ): Boolean {
         val now = System.currentTimeMillis()
+        val clientKey = clientKeyOf(request)
         synchronized(authLock) {
-            failedAuthAttempts.removeAll { now - it >= 60_000L }
-            if (isAuthThrottled(failedAuthAttempts, now)) {
+            if (isAuthThrottledForClient(failedAuthAttemptsByClient, clientKey, now)) {
                 wrapResponse(response).code(429).send("too many attempts")
                 return false
             }
         }
         if (!isAuthorizedAccessCode(request.headers["X-Auth-Token"], accessCode)) {
-            synchronized(authLock) { failedAuthAttempts.addLast(now) }
+            synchronized(authLock) {
+                recordAuthFailure(failedAuthAttemptsByClient, clientKey, now)
+            }
             wrapResponse(response).code(401).send("unauthorized")
             return false
         }
         return true
     }
+
+    /**
+     * 请求来源设备的标识（IP）：节流分桶用。拿不到远端地址时共用
+     * 一个桶，退化回全局节流，不影响鉴权本身。
+     */
+    private fun clientKeyOf(request: AsyncHttpServerRequest): String =
+        try {
+            (request.socket as? AsyncNetworkSocket)
+                ?.remoteAddress?.address?.hostAddress ?: "unknown"
+        } catch (_: Exception) {
+            "unknown"
+        }
 
     // 每次现算不缓存：IP 会变（WiFi 重连、切网络、开热点），lazy 只算
     // 一次会让设置页和加载失败页的二维码一直显示旧地址，扫了连不上；
@@ -226,8 +297,8 @@ object HttpServer : Loggable() {
                     handleRawResource(response, context, "text/javascript", R.raw.index_js)
                 }
 
-                server.get("/api/settings") { _, response ->
-                    handleGetSettings(response)
+                server.get("/api/settings") { request, response ->
+                    handleGetSettings(request, response)
                 }
 
                 server.post("/api/settings") { request, response ->
@@ -258,15 +329,12 @@ object HttpServer : Loggable() {
         }
     }
 
-    private fun wrapResponse(response: AsyncHttpServerResponse) = response.apply {
-        headers.set(
-            "Access-Control-Allow-Methods", "POST, GET, DELETE, PUT, OPTIONS"
-        )
-        headers.set("Access-Control-Allow-Origin", "*")
-        headers.set(
-            "Access-Control-Allow-Headers", "Origin, Content-Type, X-Auth-Token"
-        )
-    }
+    // 不再发 CORS 头：网页端与接口同源（页面就是这个服务发的），
+    // 跨域放行没有正当用途——原先 Access-Control-Allow-Origin: *
+    // 让用户浏览器里打开的任意网站都能跨域读这个接口（设置与日志
+    // 历史），带自定义头的写请求虽会被预检挡住，只读那路是通的。
+    // 去掉后同源页面不受影响，跨域页面读不到响应
+    private fun wrapResponse(response: AsyncHttpServerResponse) = response
 
     private fun handleRawResource(
         response: AsyncHttpServerResponse,
@@ -289,7 +357,13 @@ object HttpServer : Loggable() {
         }
     }
 
-    private fun handleGetSettings(response: AsyncHttpServerResponse) {
+    private fun handleGetSettings(
+        request: AsyncHttpServerRequest,
+        response: AsyncHttpServerResponse,
+    ) {
+        // 查看设置也要访问码：响应含源地址与整份日志历史（见文件头）
+        if (!checkAuth(request, response)) return
+
         wrapResponse(response).apply {
             setContentType("application/json")
             send(
@@ -399,6 +473,19 @@ object HttpServer : Loggable() {
     ) {
         // 上传接口同样必须带访问码；安装本身仍要电视上手动确认
         if (!checkAuth(request, response)) return
+
+        // 清掉之前断开上传留下的临时残包（见 isStaleUploadTempFile）；
+        // 清理失败不挡本次上传
+        try {
+            val now = System.currentTimeMillis()
+            AppGlobal.cacheDir.listFiles()?.forEach { file ->
+                if (isStaleUploadTempFile(file.name, file.lastModified(), now)) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {
+            // 残包下次上传再清
+        }
 
         val body = request.getBody<MultipartFormDataBody>()
         // 非 multipart 请求没有 body：原先直接空指针

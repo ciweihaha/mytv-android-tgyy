@@ -42,7 +42,7 @@ fun LeanbackSettingsCategoryMore(
         item {
             LeanbackSettingsCategoryListItem(
                 headlineContent = "网页端访问码",
-                supportingContent = "修改设置与上传安装包时需要输入，应用重启后更换",
+                supportingContent = "查看/修改设置与上传安装包时需要输入，应用重启后更换",
                 trailingContent = accessCode,
             )
         }

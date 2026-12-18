@@ -1776,6 +1776,42 @@ class EpgRepositoryTest {
     }
 
     @Test
+    fun `getEpgList drops filtered channel programmes before and after declaration`() = runBlocking {
+        // 被过滤频道的节目不进结果、也不攒内存：声明前攒着的在声明
+        // 判过滤时丢掉，声明后的直接丢；留下的频道节目在声明前出现
+        // 仍要接上（节目先于 channel 标签的源不能丢台）
+        val now = System.currentTimeMillis()
+        val start = formatEpgTime(now - 1800_000L)
+        val stop = formatEpgTime(now + 1800_000L)
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <programme start="$start" stop="$stop" channel="cctv1"><title>留台节目</title></programme>
+              <programme start="$start" stop="$stop" channel="other1"><title>过滤台声明前节目</title></programme>
+              <channel id="cctv1"><display-name>CCTV-1 综合</display-name></channel>
+              <channel id="other1"><display-name>不在直播源的台</display-name></channel>
+              <programme start="$start" stop="$stop" channel="other1"><title>过滤台声明后节目</title></programme>
+              <programme start="$start" stop="$stop" channel="cctv1"><title>留台第二档</title></programme>
+            </tv>
+        """.trimIndent()
+
+        val result = EpgRepository().getEpgList(
+            "http://127.0.0.1:9/epg.xml",
+            filteredChannels = listOf("CCTV-1 综合", "cctv1"),
+            refreshTimeThreshold = 0,
+            prefetchedXml = xml,
+            backupXmlUrl = "http://127.0.0.1:9/backup.xml",
+        )
+
+        assertEquals(1, result.size)
+        assertEquals("CCTV-1 综合", result.first().channel)
+        assertEquals(
+            listOf("留台节目", "留台第二档"),
+            result.first().programmes.map { it.title },
+        )
+    }
+
+    @Test
     fun `isPlausibleEpgXml accepts xmltv with channels`() {
         assertTrue(
             isPlausibleEpgXml(

@@ -41,6 +41,38 @@ class Media3TransientIoRetryTest {
     }
 
     @Test
+    fun `窗口内播几秒就报错的半死线路攒满上限就放弃`() {
+        // READY 不清零的窗口计数：每 10 秒报一次错（中间都 READY 过），
+        // 60 秒窗口内第 6 次放弃上报换线，不再无限几秒一冻
+        var timestamps: List<Long> = emptyList()
+        var giveUp = false
+        repeat(6) { i ->
+            val (streak, up) = nextWindowedRetry(
+                timestamps, i * 10_000L,
+                LeanbackMedia3VideoPlayer.ERROR_RETRY_WINDOW_MS,
+                LeanbackMedia3VideoPlayer.MAX_IO_ERROR_RETRIES,
+            )
+            timestamps = streak
+            giveUp = up
+            if (i < 5) assertFalse("第 ${i + 1} 次不该放弃", up)
+        }
+        assertTrue(giveUp)
+    }
+
+    @Test
+    fun `播稳超过窗口后偶尔一次报错重新数`() {
+        // 窗口外的旧记录滑出：两分钟前的 5 次不和这次叠加
+        val old = List(5) { it * 1000L }
+        val (streak, giveUp) = nextWindowedRetry(
+            old, 120_000L,
+            LeanbackMedia3VideoPlayer.ERROR_RETRY_WINDOW_MS,
+            LeanbackMedia3VideoPlayer.MAX_IO_ERROR_RETRIES,
+        )
+        assertFalse(giveUp)
+        assertEquals(1, streak.size)
+    }
+
+    @Test
     fun `非瞬时网络错一次也不重试`() {
         assertFalse(
             shouldRetryTransientIoError(

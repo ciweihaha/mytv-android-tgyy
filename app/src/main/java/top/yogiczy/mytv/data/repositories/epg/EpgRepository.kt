@@ -272,6 +272,14 @@ class EpgRepository : FileCacheRepository("epg.json") {
         // 节目一次接过去，到解析结束还没等到声明的（没名字的台、被过滤
         // 掉的台）才丢掉
         val pendingProgrammes = mutableMapOf<String, MutableList<EpgProgramme>>()
+        // 已声明但被过滤掉的频道 id：它们的节目直接丢、不进 pending。
+        // 备用源几百个频道、几万条节目，直播源只要其中几十个台——
+        // 原先被过滤频道的节目全攒进 pendingProgrammes 直到解析结束
+        // 才丢，等于把整份节目单又在内存里留一份，弱 SoC 电视上白占
+        // 内存还拖慢 GC。频道声明在节目前面是 XMLTV 的常态，声明时
+        // 就知道留不留；节目在声明前面的攒着等声明，声明判过滤时
+        // 一并丢掉（见 channel 分支）
+        val rejectedChannelIds = mutableSetOf<String>()
         // 过滤列表一次建成小写的集合：后面每个频道只做两次哈希查找，
         // 不再每次线性扫一遍过滤集（见 buildEpgFilterSet）
         val normalizedFilterSet = buildEpgFilterSet(filteredChannels)
@@ -308,6 +316,9 @@ class EpgRepository : FileCacheRepository("epg.json") {
                         if (channelId != null && channelName != null &&
                             keepEpgChannelNormalized(channelId, channelName, normalizedFilterSet)
                         ) {
+                            // 重复声明改名后判定可能翻转：之前被过滤的台这次
+                            // 留下了，从过滤集里摘掉，后面的节目照常收
+                            rejectedChannelIds.remove(channelId)
                             channelNames[channelId] = channelName
                             // 与原先 `epgMap[id] = Epg(...)` 的语义一致：重复的 channel
                             // 标签会重置该频道的节目列表
@@ -317,6 +328,18 @@ class EpgRepository : FileCacheRepository("epg.json") {
                             pendingProgrammes.remove(channelId)?.let {
                                 channelProgrammes[channelId]?.addAll(it)
                             }
+                        } else if (channelId != null && channelName != null) {
+                            // 声明了但被过滤：记下 id，后面的节目直接丢；
+                            // 声明前攒着的也一并丢掉，不留到解析结束。
+                            // 没名字/没 id 的频道不记——节目那边 channel
+                            // 属性对不上声明，本来就进不了列表（攒着等
+                            // 一个永远不会来的声明，和原来一致）
+                            rejectedChannelIds.add(channelId)
+                            pendingProgrammes.remove(channelId)
+                            // 重复声明改名后判定翻转成过滤：之前留下的
+                            // 频道与节目也要撤掉，否则过滤形同虚设
+                            channelNames.remove(channelId)
+                            channelProgrammes.remove(channelId)
                         }
                     } else if (parser.name == "programme") {
                         val channelId = parser.getAttributeValue(null, "channel")
@@ -359,7 +382,12 @@ class EpgRepository : FileCacheRepository("epg.json") {
                                 val programmes = channelId?.let { channelProgrammes[it] }
                                 if (programmes != null) {
                                     programmes.add(programme)
-                                } else if (channelId != null) {
+                                } else if (channelId != null &&
+                                    channelId !in rejectedChannelIds
+                                ) {
+                                    // 已声明被过滤的频道节目直接丢，不攒
+                                    // （见 rejectedChannelIds）；还没声明
+                                    // 的才攒着等声明
                                     pendingProgrammes.getOrPut(channelId) { mutableListOf() }
                                         .add(programme)
                                 }
