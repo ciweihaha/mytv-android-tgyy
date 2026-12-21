@@ -40,6 +40,18 @@ abstract class LeanbackVideoPlayer(
     private var cutoffSuspendedByPause = false
 
     /**
+     * 加载超时看门狗是不是被暂停挂起的：加载中退后台时 pause() 取消
+     * 看门狗并记下，恢复播放时靠它把看门狗重挂上（见 onPlayResumed）；
+     * 原先只挂起断流计时，看门狗在后台照样到点报 LOAD_TIMEOUT，
+     * 触发后台换线/自动重调，回来还可能盖着播放失败
+     */
+    private var loadTimeoutSuspendedByPause = false
+
+    /** 看门狗被暂停挂起的时刻：恢复时把总耗时起点后移暂停时长，
+     *  续命总上限不因退后台多久而过期 */
+    private var loadTimeoutPausedAtMs: Long = 0L
+
+    /**
      * 本轮加载超时计时的起点（triggerPrepared 时记）：加载有进展时
      * 看门狗续命要按它算总耗时，超过总上限就不续了（见
      * shouldRestartLoadTimeout）
@@ -74,6 +86,7 @@ abstract class LeanbackVideoPlayer(
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = false
+        loadTimeoutSuspendedByPause = false
         clearAllListeners()
     }
 
@@ -100,6 +113,7 @@ abstract class LeanbackVideoPlayer(
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = false
+        loadTimeoutSuspendedByPause = false
         currentPosition = -1L
     }
 
@@ -115,6 +129,18 @@ abstract class LeanbackVideoPlayer(
      * 写法，单测传个短超时就能验，不用碰 SP。子类 play() 里先调它
      */
     protected fun onPlayResumed(timeoutMs: Long = SP.videoPlayerLoadTimeout) {
+        // 加载中退后台被挂起的看门狗先重挂：总耗时起点后移暂停时长，
+        // 续命总上限按前台加载时间算；重挂一个完整超时窗口，回来后
+        // 还没播起来、进展也停了，到点照样报超时换线
+        if (loadTimeoutSuspendedByPause) {
+            loadTimeoutSuspendedByPause = false
+            loadTimeoutStartedAtMs += System.currentTimeMillis() - loadTimeoutPausedAtMs
+            loadTimeoutJob?.cancel()
+            loadTimeoutJob = coroutineScope.launch {
+                delay(timeoutMs)
+                triggerError(PlaybackException.LOAD_TIMEOUT)
+            }
+        }
         if (!cutoffSuspendedByPause) return
         cutoffSuspendedByPause = false
         if (currentPosition == -1L) return
@@ -136,6 +162,14 @@ abstract class LeanbackVideoPlayer(
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = true
+        // 加载中退后台：看门狗一并挂起，别在后台报超时触发换线；
+        // 没在加载（已就绪/已报错）时不记，恢复时不凭空多挂一个
+        if (loadTimeoutJob?.isActive == true) {
+            loadTimeoutJob?.cancel()
+            loadTimeoutJob = null
+            loadTimeoutSuspendedByPause = true
+            loadTimeoutPausedAtMs = System.currentTimeMillis()
+        }
     }
 
     abstract fun setVideoSurfaceView(surfaceView: SurfaceView)
@@ -174,6 +208,7 @@ abstract class LeanbackVideoPlayer(
         if (error != null && error != PlaybackException.LOAD_TIMEOUT) {
             loadTimeoutJob?.cancel()
             loadTimeoutJob = null
+            loadTimeoutSuspendedByPause = false
         }
         // 真出错后断流计时也要取消：原先只取消加载超时，报错后位置
         // 不再前进、断流计时到点又同线重备，失败再报错、再等断流
@@ -190,6 +225,7 @@ abstract class LeanbackVideoPlayer(
     protected fun triggerReady() {
         onReadyListeners.forEach { it() }
         loadTimeoutJob?.cancel()
+        loadTimeoutSuspendedByPause = false
     }
 
     protected fun triggerBuffering(buffering: Boolean) {
@@ -221,6 +257,7 @@ abstract class LeanbackVideoPlayer(
         // 新一轮准备：旧流被暂停挂起的断流计时不再算数，恢复播放时
         // 不能给还没播起来的新流凭空挂一个计时（加载超时在管它）
         cutoffSuspendedByPause = false
+        loadTimeoutSuspendedByPause = false
     }
 
     /**
@@ -261,6 +298,7 @@ abstract class LeanbackVideoPlayer(
     protected fun cancelLoadTimeout() {
         loadTimeoutJob?.cancel()
         loadTimeoutJob = null
+        loadTimeoutSuspendedByPause = false
     }
 
     /**

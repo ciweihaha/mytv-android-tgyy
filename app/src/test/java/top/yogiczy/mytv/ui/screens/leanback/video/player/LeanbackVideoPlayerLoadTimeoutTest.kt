@@ -25,6 +25,7 @@ class LeanbackVideoPlayerLoadTimeoutTest {
         fun emitReady() = triggerReady()
         fun emitLoadProgress(timeoutMs: Long) = notifyLoadProgress(timeoutMs)
         fun emitCancelLoadTimeout() = cancelLoadTimeout()
+        fun emitPlayResumed(timeoutMs: Long) = onPlayResumed(timeoutMs)
         fun emitPosition(position: Long, timeoutMs: Long) =
             triggerCurrentPosition(position, timeoutMs)
     }
@@ -184,6 +185,43 @@ class LeanbackVideoPlayerLoadTimeoutTest {
         // LOAD_TIMEOUT，取消后等待里不再报
         player.emitPrepared(timeoutMs = 100L)
         player.emitCancelLoadTimeout()
+
+        Thread.sleep(300)
+        assertTrue(errors.isEmpty())
+    }
+
+    @Test
+    fun `pause suspends load timeout and resume re-arms it`() {
+        val player = FakeVideoPlayer()
+        val errors = mutableListOf<LeanbackVideoPlayer.PlaybackException>()
+        player.onError { it?.let { errors.add(it) } }
+
+        // 加载中退后台：看门狗挂起，后台不报超时触发换线；
+        // 回前台重挂，还没播起来到点照样报
+        player.emitPrepared(timeoutMs = 100L)
+        player.pause()
+        Thread.sleep(300)
+        assertTrue(errors.isEmpty())
+
+        player.emitPlayResumed(timeoutMs = 100L)
+        Thread.sleep(300)
+        assertEquals(
+            listOf(LeanbackVideoPlayer.PlaybackException.LOAD_TIMEOUT),
+            errors,
+        )
+    }
+
+    @Test
+    fun `pause after ready does not re-arm load timeout on resume`() {
+        val player = FakeVideoPlayer()
+        val errors = mutableListOf<LeanbackVideoPlayer.PlaybackException>()
+        player.onError { it?.let { errors.add(it) } }
+
+        // 已播起来再退后台：看门狗本已取消，恢复时不能凭空多挂一个
+        player.emitPrepared(timeoutMs = 100L)
+        player.emitReady()
+        player.pause()
+        player.emitPlayResumed(timeoutMs = 100L)
 
         Thread.sleep(300)
         assertTrue(errors.isEmpty())
