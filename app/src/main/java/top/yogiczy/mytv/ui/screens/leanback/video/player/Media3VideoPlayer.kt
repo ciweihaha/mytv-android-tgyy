@@ -608,7 +608,8 @@ class LeanbackMedia3VideoPlayer(
                         // 全新媒体源重备（见 reprepareFresh）：旧列表已过期，
                         // 同源重备拉到的还是过期分片；新源重新拉列表拿新票据。
                         // prepare(uri) 里已重启加载超时 watchdog，不再另调。
-                        reprepareFresh()
+                        // 退后台期间到点不重备：记下回前台再开火（见基类 runRetryUnlessPaused）
+                        runRetryUnlessPaused { reprepareFresh() }
                     }
                 } else {
                     behindLiveWindowRetryTimestamps = emptyList()
@@ -649,7 +650,8 @@ class LeanbackMedia3VideoPlayer(
                         // 全新媒体源重备（见 reprepareFresh）：403/404 是票据
                         // 过期，旧源重备拉到的还是过期分片；新源重新拉列表
                         // 拿新票据。prepare(uri) 里已重启加载超时 watchdog。
-                        reprepareFresh()
+                        // 退后台期间到点不重备：记下回前台再开火（见基类 runRetryUnlessPaused）
+                        runRetryUnlessPaused { reprepareFresh() }
                     }
                 } else {
                     ioErrorRetryTimestamps = emptyList()
@@ -753,7 +755,8 @@ class LeanbackMedia3VideoPlayer(
                         // 全新媒体源重备（见 reprepareFresh）：每次都是 SCF
                         // 现取新票据的新连接；新源重新拉列表，旧源重备可
                         // 能复用已过期的票据。prepare(uri) 里已重启 watchdog。
-                        reprepareFresh()
+                        // 退后台期间到点不重备：记下回前台再开火（见基类 runRetryUnlessPaused）
+                        runRetryUnlessPaused { reprepareFresh() }
                     }
                 } else {
                     prematureEndTimestamps = emptyList()

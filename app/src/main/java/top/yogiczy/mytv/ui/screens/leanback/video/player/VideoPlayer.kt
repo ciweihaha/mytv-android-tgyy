@@ -52,6 +52,17 @@ abstract class LeanbackVideoPlayer(
     private var loadTimeoutPausedAtMs: Long = 0L
 
     /**
+     * 是不是暂停中（退后台）：延迟重试（瞬时网络错/位置落后/直播
+     * 播完重拉，退避 1–8 秒）排队时按 Home，退避到点重试照样在
+     * 后台开火重备，看门狗随之在后台跑、到点报 LOAD_TIMEOUT 触发
+     * 后台换线——看门狗挂起（见 loadTimeoutSuspendedByPause）管
+     * 不到这条路，因为排队时看门狗已被取消。暂停中到点的重试先
+     * 记在这里，回前台 onPlayResumed 时再开火
+     */
+    private var paused = false
+    private var pendingRetry: (() -> Unit)? = null
+
+    /**
      * 本轮加载超时计时的起点（triggerPrepared 时记）：加载有进展时
      * 看门狗续命要按它算总耗时，超过总上限就不续了（见
      * shouldRestartLoadTimeout）
@@ -87,6 +98,8 @@ abstract class LeanbackVideoPlayer(
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = false
         loadTimeoutSuspendedByPause = false
+        paused = false
+        pendingRetry = null
         clearAllListeners()
     }
 
@@ -114,6 +127,8 @@ abstract class LeanbackVideoPlayer(
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = false
         loadTimeoutSuspendedByPause = false
+        paused = false
+        pendingRetry = null
         currentPosition = -1L
     }
 
@@ -129,6 +144,7 @@ abstract class LeanbackVideoPlayer(
      * 写法，单测传个短超时就能验，不用碰 SP。子类 play() 里先调它
      */
     protected fun onPlayResumed(timeoutMs: Long = SP.videoPlayerLoadTimeout) {
+        paused = false
         // 加载中退后台被挂起的看门狗先重挂：总耗时起点后移暂停时长，
         // 续命总上限按前台加载时间算；重挂一个完整超时窗口，回来后
         // 还没播起来、进展也停了，到点照样报超时换线
@@ -141,13 +157,36 @@ abstract class LeanbackVideoPlayer(
                 triggerError(PlaybackException.LOAD_TIMEOUT)
             }
         }
-        if (!cutoffSuspendedByPause) return
-        cutoffSuspendedByPause = false
-        if (currentPosition == -1L) return
-        cutoffTimeoutJob?.cancel()
-        cutoffTimeoutJob = coroutineScope.launch {
-            delay(timeoutMs)
-            onCutoffListeners.forEach { it() }
+        if (cutoffSuspendedByPause) {
+            cutoffSuspendedByPause = false
+            if (currentPosition != -1L) {
+                cutoffTimeoutJob?.cancel()
+                cutoffTimeoutJob = coroutineScope.launch {
+                    delay(timeoutMs)
+                    onCutoffListeners.forEach { it() }
+                }
+            }
+        }
+        // 退后台期间到点被记下的延迟重试现在开火：它重备会重新挂
+        // 看门狗并取消上面刚挂的断流计时（triggerPrepared 里做），
+        // 顺序不能反。先取走再执行，执行里再排的新重试不会被误清
+        val retry = pendingRetry
+        pendingRetry = null
+        retry?.invoke()
+    }
+
+    /**
+     * 延迟重试到点开火：没暂停就立刻重试；暂停中（退后台）先记下、
+     * 回前台 onPlayResumed 时再重试，不在后台重备拉流、更不在后台
+     * 挂看门狗报超时换线（见 pendingRetry）。同一时刻最多一个延迟
+     * 重试在排队，后记的覆盖先记的不会丢事：暂停中播放器不加载，
+     * 不会有新的报错再排一个进来
+     */
+    protected fun runRetryUnlessPaused(retry: () -> Unit) {
+        if (paused) {
+            pendingRetry = retry
+        } else {
+            retry()
         }
     }
 
@@ -159,6 +198,7 @@ abstract class LeanbackVideoPlayer(
      * 也能报出断流，不会漏判
      */
     open fun pause() {
+        paused = true
         cutoffTimeoutJob?.cancel()
         cutoffTimeoutJob = null
         cutoffSuspendedByPause = true
@@ -219,6 +259,9 @@ abstract class LeanbackVideoPlayer(
         if (error != null) {
             cutoffTimeoutJob?.cancel()
             cutoffTimeoutJob = null
+            // 真报错已上报走换线/重调，退后台记下的延迟重试作废：
+            // 回前台再开火会把旧线重备回来、盖掉换线结果
+            pendingRetry = null
         }
     }
 
@@ -258,6 +301,8 @@ abstract class LeanbackVideoPlayer(
         // 不能给还没播起来的新流凭空挂一个计时（加载超时在管它）
         cutoffSuspendedByPause = false
         loadTimeoutSuspendedByPause = false
+        // 新一轮准备已开火，退后台记下的延迟重试被它取代，不再留
+        pendingRetry = null
     }
 
     /**

@@ -26,6 +26,7 @@ class LeanbackVideoPlayerLoadTimeoutTest {
         fun emitLoadProgress(timeoutMs: Long) = notifyLoadProgress(timeoutMs)
         fun emitCancelLoadTimeout() = cancelLoadTimeout()
         fun emitPlayResumed(timeoutMs: Long) = onPlayResumed(timeoutMs)
+        fun emitRunRetryUnlessPaused(retry: () -> Unit) = runRetryUnlessPaused(retry)
         fun emitPosition(position: Long, timeoutMs: Long) =
             triggerCurrentPosition(position, timeoutMs)
     }
@@ -225,6 +226,54 @@ class LeanbackVideoPlayerLoadTimeoutTest {
 
         Thread.sleep(300)
         assertTrue(errors.isEmpty())
+    }
+
+    @Test
+    fun `delayed retry due while paused waits for resume`() {
+        val player = FakeVideoPlayer()
+        var retries = 0
+
+        // 延迟重试排队时退后台：退避到点不在后台重备（否则看门狗
+        // 在后台跑、到点后台报超时换线），回前台才开火、只开一次
+        player.pause()
+        player.emitRunRetryUnlessPaused { retries++ }
+        assertEquals(0, retries)
+
+        player.emitPlayResumed(timeoutMs = 100L)
+        assertEquals(1, retries)
+
+        player.emitPlayResumed(timeoutMs = 100L)
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun `delayed retry due in foreground runs immediately`() {
+        val player = FakeVideoPlayer()
+        var retries = 0
+
+        player.emitRunRetryUnlessPaused { retries++ }
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun `pending retry is dropped by stop and by a new prepare`() {
+        val stopped = FakeVideoPlayer()
+        var stoppedRetries = 0
+        stopped.pause()
+        stopped.emitRunRetryUnlessPaused { stoppedRetries++ }
+        stopped.stop()
+        stopped.emitPlayResumed(timeoutMs = 100L)
+        assertEquals(0, stoppedRetries)
+
+        // 新一轮准备已开火（切台/换线），记下的旧重试不能回前台
+        // 再把旧线重备回来
+        val reprepared = FakeVideoPlayer()
+        var repreparedRetries = 0
+        reprepared.pause()
+        reprepared.emitRunRetryUnlessPaused { repreparedRetries++ }
+        reprepared.emitPrepared(timeoutMs = 100L)
+        reprepared.emitPlayResumed(timeoutMs = 100L)
+        assertEquals(0, repreparedRetries)
     }
 
     @Test
