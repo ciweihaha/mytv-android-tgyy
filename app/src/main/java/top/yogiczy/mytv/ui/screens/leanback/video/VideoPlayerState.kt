@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CompletableDeferred
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackMedia3VideoPlayer
 import top.yogiczy.mytv.ui.screens.leanback.video.player.LeanbackVideoPlayer
 
@@ -73,11 +74,44 @@ class LeanbackVideoPlayerState(
         instance.stop()
     }
 
+    /**
+     * 是不是暂停中（退后台，ON_STOP 调 pause、ON_RESUME 调 play）：
+     * 上层失败处理/自动重调靠它判断要不要先挂起——退后台期间到点
+     * 的自动重调原先照样在后台重解析、重备拉流，看门狗随之在后台
+     * 跑、到点报超时触发后台换线，播放器层两轮挂起（看门狗、延迟
+     * 重试）都管不到这条上层路；退后台期间 ExoPlayer 缓冲加载报错
+     * 同理会立刻换线。暂停中先记下、回前台再处理（见 awaitResumed）
+     */
+    var isPaused = false
+        private set
+
+    // 等回前台的挂起者：play() 时全部放行
+    private val resumeWaiters = mutableListOf<CompletableDeferred<Unit>>()
+
+    /**
+     * 等回前台：没暂停立刻返回；暂停中挂起，play()（ON_RESUME）
+     * 时放行。调用方放行后要自己再认一次台/代号——挂起期间状态
+     * 可能已被别的路改掉
+     */
+    suspend fun awaitResumed() {
+        if (!isPaused) return
+        val waiter = CompletableDeferred<Unit>()
+        resumeWaiters.add(waiter)
+        waiter.await()
+    }
+
     fun play() {
+        isPaused = false
         instance.play()
+        // 先恢复播放再放行挂起者：它们醒来就要重备/换线，播放器
+        // 得先回到前台状态（看门狗重挂、延迟重试开火都在 play 里）
+        val waiters = resumeWaiters.toList()
+        resumeWaiters.clear()
+        waiters.forEach { it.complete(Unit) }
     }
 
     fun pause() {
+        isPaused = true
         instance.pause()
     }
 
@@ -160,6 +194,11 @@ class LeanbackVideoPlayerState(
     }
 
     fun release() {
+        // 释放时放行等回前台的挂起者，别让它们永远挂着
+        isPaused = false
+        val waiters = resumeWaiters.toList()
+        resumeWaiters.clear()
+        waiters.forEach { it.complete(Unit) }
         initialized = false
         onReadyListeners.clear()
         onErrorListeners.clear()

@@ -3,7 +3,12 @@ package top.yogiczy.mytv.ui.screens.leanback.video
 import android.view.SurfaceView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -447,5 +452,54 @@ class LeanbackVideoPlayerStateTest {
         // 没有对应方法，不搬）
         state.prepare("http://example.com/live.m3u8")
         assertEquals(listOf("http://example.com/live.m3u8"), player.prepareUrls)
+    }
+
+    @Test
+    fun `awaitResumed returns immediately when not paused`() = runBlocking {
+        val state = LeanbackVideoPlayerState(FakeVideoPlayer()) { null }
+        state.initialize()
+
+        assertFalse(state.isPaused)
+        // 没退后台时不挂起：自动重调/失败处理照常立刻走
+        withTimeout(1000) { state.awaitResumed() }
+    }
+
+    @Test
+    fun `awaitResumed blocks while paused and play releases all waiters`() = runBlocking {
+        val state = LeanbackVideoPlayerState(FakeVideoPlayer()) { null }
+        state.initialize()
+
+        state.pause()
+        assertTrue(state.isPaused)
+        val first = async { state.awaitResumed(); "first" }
+        val second = async { state.awaitResumed(); "second" }
+        delay(100)
+        // 退后台期间挂起者都不放行：自动重调不在后台重备
+        assertFalse(first.isCompleted)
+        assertFalse(second.isCompleted)
+
+        state.play()
+        assertFalse(state.isPaused)
+        assertEquals("first", withTimeout(1000) { first.await() })
+        assertEquals("second", withTimeout(1000) { second.await() })
+    }
+
+    @Test
+    fun `awaitResumed blocks again after pausing again, release frees waiters`() = runBlocking {
+        val state = LeanbackVideoPlayerState(FakeVideoPlayer()) { null }
+        state.initialize()
+
+        state.pause()
+        state.play()
+        // 回过一次前台不粘住：再退后台照样挂起
+        state.pause()
+        val waiter = async { state.awaitResumed() }
+        delay(100)
+        assertFalse(waiter.isCompleted)
+
+        // 释放时放行，别让挂起者永远挂着
+        state.release()
+        withTimeout(1000) { waiter.await() }
+        assertFalse(state.isPaused)
     }
 }

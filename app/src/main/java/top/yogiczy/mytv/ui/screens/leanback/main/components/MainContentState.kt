@@ -416,7 +416,25 @@ class LeanbackMainContentState(
         }
 
         videoPlayerState.onError {
-            handleCurrentUrlFailed()
+            if (!videoPlayerState.isPaused) {
+                handleCurrentUrlFailed()
+            } else {
+                // 退后台期间报错（暂停只是停播，缓冲加载还在跑，网络
+                // 错照样报得出来）：不在后台换线/排自动重调，记下是哪
+                // 台哪条线，回前台再处理。回来时台/线已变（回前台后
+                // 用户抢先切了台）或错误已清（流在后台自己恢复播起
+                // 来）就丢弃，不拿旧失败动新台
+                val iptv = _currentIptv
+                val urlIdx = _currentIptvUrlIdx
+                coroutineScope.launch {
+                    videoPlayerState.awaitResumed()
+                    if (iptv == _currentIptv && urlIdx == _currentIptvUrlIdx &&
+                        videoPlayerState.error != null
+                    ) {
+                        handleCurrentUrlFailed()
+                    }
+                }
+            }
         }
 
         videoPlayerState.onCutoff {
@@ -494,6 +512,15 @@ class LeanbackMainContentState(
                 videoPlayerState.isReconnecting = false
                 return@launch
             }
+            // 等待期间退了后台：不在后台重解析、重备拉流（看门狗会
+            // 随之在后台跑、到点报超时触发后台换线），挂起等回前台
+            // 再重调；回来后再认一次代号和台——挂起期间状态可能已变
+            videoPlayerState.awaitResumed()
+            if (generation != autoRetuneGeneration) return@launch
+            if (iptv != _currentIptv || urlIdx != _currentIptvUrlIdx) {
+                videoPlayerState.isReconnecting = false
+                return@launch
+            }
             // 重调前重解析频道地址拿新链接：旧链接的票据可能已过期
             // （河南卫视这类分片签名约 5 分钟就失效，之后分片时而
             // 404 时而 200），一直用旧链接重试 5 次都白试；重新拉
@@ -511,6 +538,9 @@ class LeanbackMainContentState(
                 urlIdx,
                 groupName,
             )
+            // 重解析期间退了后台：新地址先拿着、不在后台重备，等回
+            // 前台再开火（新地址票据若已过期，重调失败正常上报）
+            videoPlayerState.awaitResumed()
             // 解析也要时间，解析完再认一次台：解析中切走了就不动
             // （含切走又切回同一台同一线，代号能认出来）
             if (generation != autoRetuneGeneration) return@launch
