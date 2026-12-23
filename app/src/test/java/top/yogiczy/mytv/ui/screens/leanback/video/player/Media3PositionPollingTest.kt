@@ -28,6 +28,17 @@ class Media3PositionPollingTest {
     }
 
     @Test
+    fun `恢复播放时已就绪才重起位置轮询`() {
+        // 暂停退后台停掉的轮询，回前台已 READY 必须重起（断流盯
+        // 位置、帧率补值靠它）；没播起来/已播完不起，READY 回调
+        // 之后会自己起
+        assertTrue(shouldResumePositionPolling(Player.STATE_READY))
+        assertFalse(shouldResumePositionPolling(Player.STATE_BUFFERING))
+        assertFalse(shouldResumePositionPolling(Player.STATE_IDLE))
+        assertFalse(shouldResumePositionPolling(Player.STATE_ENDED))
+    }
+
+    @Test
     fun `tag 没给帧率时用一秒内实测帧数补`() {
         assertEquals(24f, supplementFrameRate(0f, 24), 0.001f)
     }

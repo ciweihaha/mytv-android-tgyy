@@ -90,6 +90,14 @@ internal const val EPG_FOREGROUND_REFRESH_MIN_INTERVAL_MS = 15 * 60 * 1000L
  * refreshEpgOnly 只在已 Ready 时才真拉，初始加载进行中不会
  * 多拉一路。顶层函数方便单元测试直接调用。
  */
+/**
+ * 每小时定时重拉节目单该不该真拉：只在前台拉。退后台后
+ * ViewModel 还活着，定时循环照样每小时下载+解析一遍节目单，
+ * 没人看纯耗电耗网；回前台有 onForeground 按 15 分钟间隔补拉，
+ * 后台跳过不会让节目单过期。顶层函数方便单元测试直接调用。
+ */
+internal fun shouldRunScheduledEpgRefresh(isForeground: Boolean): Boolean = isForeground
+
 internal fun shouldRefreshEpgOnForeground(
     lastRefreshAt: Long,
     now: Long = System.currentTimeMillis(),
@@ -111,6 +119,11 @@ class LeanbackMainViewModel : ViewModel() {
 
     // 每小时自动重拉的循环任务；单独一路，不碰直播源、不重置界面状态
     private var epgAutoRefreshJob: Job? = null
+
+    // 是不是在前台（主界面 ON_RESUME/ON_STOP 维护，创建时在前台）：
+    // 每小时定时重拉只在前台真拉，退后台跳过（见
+    // shouldRunScheduledEpgRefresh）
+    private var isForeground = true
 
     // 正在跑的单次节目单重拉：定时与回前台可能撞上，跑着就跳过，
     // 别并发两路写同一份缓存
@@ -137,7 +150,9 @@ class LeanbackMainViewModel : ViewModel() {
         epgAutoRefreshJob = viewModelScope.launch {
             while (true) {
                 delay(EPG_AUTO_REFRESH_INTERVAL_MS)
-                refreshEpgOnly(forceRefresh = true)
+                if (shouldRunScheduledEpgRefresh(isForeground)) {
+                    refreshEpgOnly(forceRefresh = true)
+                }
             }
         }
     }
@@ -149,6 +164,7 @@ class LeanbackMainViewModel : ViewModel() {
      * 一次。只在已 Ready 时真拉，初始加载进行中直接跳过
      */
     fun onForeground() {
+        isForeground = true
         if (!shouldRefreshEpgOnForeground(lastEpgRefreshAt)) return
         log.d("回前台，检查节目单是否需要刷新")
         refreshEpgOnly(forceRefresh = true)
@@ -162,6 +178,11 @@ class LeanbackMainViewModel : ViewModel() {
      * 沿用旧节目单，不写空、不报错，下次触发再试；中途用户切源
      * （refresh() 另起新一轮）时，代号与快照检查会丢弃旧结果
      */
+    /** 退到后台时调用（主界面 ON_STOP）：定时重拉从此跳过 */
+    fun onBackground() {
+        isForeground = false
+    }
+
     private fun refreshEpgOnly(forceRefresh: Boolean) {
         if (!SP.epgEnable) return
         if (epgRefreshJob?.isActive == true) {

@@ -125,6 +125,18 @@ internal fun shouldStopPositionPolling(playbackState: Int): Boolean =
     playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE
 
 /**
+ * 恢复播放时位置轮询该不该重起：暂停（退后台）时轮询已停（见
+ * pause），回前台 play() 时只有已 READY 才重起——BUFFERING/IDLE/
+ * ENDED 时还没播起来或已播完，重起只是空转；之后真播起来 READY
+ * 回调会自己起轮询。原先 pause 根本不停轮询：暂停后 playbackState
+ * 仍是 READY，1 秒轮询在后台无限空转（每秒报位置、算帧率），
+ * app 退后台几天就空转几天。
+ * 顶层函数方便单元测试直接调用。
+ */
+internal fun shouldResumePositionPolling(playbackState: Int): Boolean =
+    playbackState == Player.STATE_READY
+
+/**
  * 位置轮询里帧率的实测补值：tag 没给帧率（0）时用 1 秒内渲染的帧数
  * 补；卡顿时帧数为 0 就留着旧值，别把帧率清成 0；tag 给了帧率就
  * 不动。顶层函数方便单元测试直接调用，行为逐字不变。
@@ -698,23 +710,7 @@ class LeanbackMedia3VideoPlayer(
                 triggerReconnecting(false)
                 triggerReady()
 
-                updatePositionJob?.cancel()
-                updatePositionJob = coroutineScope.launch {
-                    triggerCurrentPosition(-1)
-                    while (true) {
-                        triggerCurrentPosition(videoPlayer.currentPosition)
-                        // tag 里没给帧率时（0）用实测值补：1 秒内渲染的帧
-                        // 数；窗口比 1 秒略长，值是近似值，调试信息够用；
-                        // 卡顿时帧数为 0 就留着旧值，别把帧率清成 0
-                        val frames = renderedFrameCount.getAndSet(0)
-                        val supplemented = supplementFrameRate(metadata.videoFrameRate, frames)
-                        if (supplemented != metadata.videoFrameRate) {
-                            metadata = metadata.copy(videoFrameRate = supplemented)
-                            triggerMetadata(metadata)
-                        }
-                        delay(1000)
-                    }
-                }
+                startPositionPolling()
             }
 
             // 直播流播完：源站断了流（如凤凰 FLV 每条连接几秒就关），
@@ -876,17 +872,48 @@ class LeanbackMedia3VideoPlayer(
         prepare(Uri.parse(url))
     }
 
+    /** 起 1 秒位置轮询（READY 时、以及暂停后恢复播放时共用） */
+    private fun startPositionPolling() {
+        updatePositionJob?.cancel()
+        updatePositionJob = coroutineScope.launch {
+            triggerCurrentPosition(-1)
+            while (true) {
+                triggerCurrentPosition(videoPlayer.currentPosition)
+                // tag 里没给帧率时（0）用实测值补：1 秒内渲染的帧
+                // 数；窗口比 1 秒略长，值是近似值，调试信息够用；
+                // 卡顿时帧数为 0 就留着旧值，别把帧率清成 0
+                val frames = renderedFrameCount.getAndSet(0)
+                val supplemented = supplementFrameRate(metadata.videoFrameRate, frames)
+                if (supplemented != metadata.videoFrameRate) {
+                    metadata = metadata.copy(videoFrameRate = supplemented)
+                    triggerMetadata(metadata)
+                }
+                delay(1000)
+            }
+        }
+    }
+
     override fun play() {
         // 先走基类恢复断流计时（见基类 onPlayResumed），再恢复播放：
         // 流在后台死了时位置不动，不重挂计时画面会一直冻住
         onPlayResumed()
         videoPlayer.play()
+        // 暂停时停掉的位置轮询重起（已 READY 才起，见
+        // shouldResumePositionPolling）；不起的话回前台后断流
+        // 盯位置、帧率补值全停摆
+        if (shouldResumePositionPolling(videoPlayer.playbackState)) {
+            startPositionPolling()
+        }
     }
 
     override fun pause() {
         // 先走基类默认实现取消断流计时（见基类 pause），再停播放器
         super.pause()
         videoPlayer.pause()
+        // 位置轮询一并停：暂停后位置不动、断流计时已取消，轮询
+        // 每秒报同一个位置纯属后台空转；恢复播放时 play() 重起
+        updatePositionJob?.cancel()
+        updatePositionJob = null
     }
 
     override fun setVideoSurfaceView(surfaceView: SurfaceView) {

@@ -132,6 +132,14 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `节目单每小时定时重拉只在前台真拉`() {
+        // 退后台没人看，每小时下载+解析纯耗电耗网；回前台有
+        // 15 分钟间隔补拉兜底，后台跳过不误事
+        assertTrue(shouldRunScheduledEpgRefresh(isForeground = true))
+        assertFalse(shouldRunScheduledEpgRefresh(isForeground = false))
+    }
+
+    @Test
     fun `auto refresh interval is one hour`() {
         // 每小时重拉一次：间隔常量本身锁死，改短会多耗流量、改长
         // 会让节目单停旧更久

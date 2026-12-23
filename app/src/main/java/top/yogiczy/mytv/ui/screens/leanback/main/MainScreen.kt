@@ -62,6 +62,9 @@ fun LeanbackMainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mainViewModel.onForeground()
+            } else if (event == Lifecycle.Event.ON_STOP) {
+                // 退后台：节目单每小时定时重拉停拉（回前台会补拉）
+                mainViewModel.onBackground()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
