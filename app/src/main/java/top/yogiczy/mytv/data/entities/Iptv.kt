@@ -53,6 +53,25 @@ data class Iptv(
      */
     val urlList: List<String> = emptyList(),
 ) {
+    /**
+     * Lazy 列表唯一键，只拼一次记下来：key lambda 在列表每次组合时
+     * 对每个条目都调用，原先每次都把全部字段重新编码拼一串，千级
+     * 频道源开面板、焦点移动重组时反复拼。频道对象解析完不再改，
+     * 记下来的键不会变旧；copy 出新对象会重新拼，不会串。放在类体
+     * 里不进构造参数，equals/hashCode 仍只看四个字段，和原来一致
+     */
+    val lazyKey: String by lazy { iptvLazyKey(this) }
+
+    /**
+     * 搜索用的归一化文本（名字/频道名/tvg-id），第一次搜索时算好
+     * 记下来：原先每敲一个字搜索就把全量频道三个字段重新归一化
+     * 一遍（lowercase + 过滤各建一份新串），千级源下每字几千次
+     * 分配。归一化规则在 normalizeChannelText，这里只缓存结果
+     */
+    val searchTexts: List<String> by lazy {
+        listOf(name, channelName, tvgId).map(::normalizeChannelText)
+    }
+
     companion object {
         val EXAMPLE = Iptv(
             name = "CCTV-1",

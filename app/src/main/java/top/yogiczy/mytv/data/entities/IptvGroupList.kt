@@ -21,9 +21,9 @@ internal fun normalizeChannelText(text: String): String =
  */
 internal fun matchesChannelQuery(iptv: Iptv, normalizedQuery: String): Boolean {
     if (normalizedQuery.isEmpty()) return false
-    return normalizeChannelText(iptv.name).contains(normalizedQuery) ||
-        normalizeChannelText(iptv.channelName).contains(normalizedQuery) ||
-        normalizeChannelText(iptv.tvgId).contains(normalizedQuery)
+    // 归一化文本在频道对象上缓存（见 Iptv.searchTexts），搜索只做
+    // 包含判断，不再每字把全量频道重新归一化
+    return iptv.searchTexts.any { it.contains(normalizedQuery) }
 }
 
 /**

@@ -35,7 +35,6 @@ import top.yogiczy.mytv.data.entities.Epg.Companion.currentProgrammes
 import top.yogiczy.mytv.data.entities.EpgList
 import top.yogiczy.mytv.data.entities.Iptv
 import top.yogiczy.mytv.data.entities.IptvList
-import top.yogiczy.mytv.data.entities.iptvLazyKey
 import top.yogiczy.mytv.ui.rememberLeanbackChildPadding
 import top.yogiczy.mytv.ui.theme.LeanbackTheme
 import top.yogiczy.mytv.ui.utils.handleLeanbackKeyEvents
@@ -129,7 +128,7 @@ fun LeanbackPanelIptvFavoriteList(
             // IllegalArgumentException 直接闪退。
             itemsIndexed(
                 iptvList,
-                key = { _, iptv -> iptvLazyKey(iptv) },
+                key = { _, iptv -> iptv.lazyKey },
             ) { index, iptv ->
                 LeanbackPanelIptvItem(
                     modifier = if (index < favoriteListSize) {
