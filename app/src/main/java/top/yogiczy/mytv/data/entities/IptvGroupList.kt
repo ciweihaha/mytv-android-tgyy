@@ -134,8 +134,11 @@ data class IptvGroupList(
          * 播起来一模一样。名字相同、地址不同的台不受影响，各留各的。
          */
         fun IptvGroupList.favoriteIptvList(favoriteChannelNames: Collection<String>): IptvList {
-            val favoriteSet = favoriteChannelNames.toSet()
-            return IptvList(iptvList.filter { favoriteSet.contains(it.channelName) }.distinct())
+            if (favoriteChannelNames.isEmpty()) return IptvList()
+            val favoriteSet = favoriteChannelNames as? Set<String> ?: favoriteChannelNames.toSet()
+            // 单趟筛选+去重：不再先 filter 出一份中间列表、再 distinct 扫第二趟
+            val seen = HashSet<Iptv>()
+            return IptvList(iptvList.filter { it.channelName in favoriteSet && seen.add(it) })
         }
 
         /**
@@ -148,7 +151,9 @@ data class IptvGroupList(
         fun IptvGroupList.searchIptv(query: String): IptvList {
             val normalizedQuery = normalizeChannelText(query)
             if (normalizedQuery.isEmpty()) return IptvList()
-            return IptvList(iptvList.filter { matchesChannelQuery(it, normalizedQuery) }.distinct())
+            // 单趟匹配+去重：不再先 filter 出一份中间列表、再 distinct 扫第二趟
+            val seen = HashSet<Iptv>()
+            return IptvList(iptvList.filter { matchesChannelQuery(it, normalizedQuery) && seen.add(it) })
         }
 
         /**
