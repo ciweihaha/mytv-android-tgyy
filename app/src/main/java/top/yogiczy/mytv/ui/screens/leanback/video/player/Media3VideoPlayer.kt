@@ -283,17 +283,17 @@ class LeanbackMedia3VideoPlayer(
         context,
         DefaultRenderersFactory(context).setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
     ).setLoadControl(
-        // 开播/重缓冲的等待别太长：直播流是实时到的（凤凰约 1Mbps，
-        // 到的和播的速度差不多），攒缓冲只能按实时速度攒——重缓冲
-        // 要攒 10 秒就等于冻住约 8 秒才续播，卡一下变卡半天；HLS
-        // 也不吃亏（按整段加载，一段 6–11 秒，攒够 3 秒就是等到第
-        // 一段到货）。开播攒 2 秒、重缓冲攒 3 秒就续播，冻住短；
-        // 真正的缓冲余量靠 min 缓冲（50 秒）续播后在后台继续攒，
-        // 不是靠续播门槛。min/max 缓冲沿用 ExoPlayer 默认（50 秒）。
+        // 直播缓冲：min 8 秒 / max 60 秒 / 开播 2 秒 / 重缓冲 4 秒。
+        // 原先 min/max 沿用 ExoPlayer 默认 50 秒，min 50 秒已超过
+        // HLS 清单窗口（6 分片约 36–48 秒），播放器总想拉满窗口外、
+        // 贴近直播边缘易重缓冲；min 降到 8 秒不再追窗口外的旧分片，
+        // max 60 秒留足后台攒缓冲的上限。开播攒 2 秒、重缓冲攒
+        // 4 秒就续播：直播流实时到（凤凰约 1Mbps），门槛太高等于
+        // 冻住等攒够，4 秒比原 3 秒多一点抗抖又不至于冻太久。
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                MIN_BUFFER_MS,
+                MAX_BUFFER_MS,
                 BUFFER_FOR_PLAYBACK_MS,
                 BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
             )
@@ -384,19 +384,32 @@ class LeanbackMedia3VideoPlayer(
         const val PREMATURE_END_RETRY_WINDOW_MS = 60_000L
 
         /**
+         * 最小缓冲：8 秒。原先沿用 ExoPlayer 默认 50 秒，已超过 HLS
+         * 清单窗口（6 分片约 36–48 秒），播放器总想拉满窗口外、贴近
+         * 直播边缘易重缓冲；8 秒够抗取票/网络抖动，又不追旧分片。
+         */
+        const val MIN_BUFFER_MS = 8_000
+
+        /**
+         * 最大缓冲：60 秒。后台能攒到的上限，给长时连播留余量；
+         * 实际攒多少受清单窗口限制，不会因此贴直播边缘。
+         */
+        const val MAX_BUFFER_MS = 60_000
+
+        /**
          * 开播前要攒的缓冲：2 秒。直播流是实时到的，攒 5 秒要等约 4 秒
          * 才开播；2 秒够起播，起播后 min 缓冲在后台继续攒。
          */
         const val BUFFER_FOR_PLAYBACK_MS = 2_000
 
         /**
-         * 重缓冲后要攒的缓冲：3 秒。凤凰这类约 1Mbps 的实时流，攒
-         * 10 秒等于冻住约 8 秒才续播；3 秒约冻 2.5 秒就续播。HLS
-         * 按整段加载（一段 6–11 秒），攒 3 秒就是等到第一段到货，
-         * 不吃亏。真正的缓冲余量靠 min 缓冲（50 秒）续播后在后台
-         * 继续攒，不是靠续播门槛。
+         * 重缓冲后要攒的缓冲：4 秒。凤凰这类约 1Mbps 的实时流，攒
+         * 10 秒等于冻住约 8 秒才续播；4 秒比原 3 秒多一点抗抖，
+         * 冻住时间仍可控。HLS 按整段加载（一段 6–11 秒），攒 4 秒
+         * 不超过等第一段到货，不吃亏。真正的缓冲余量靠 min/max
+         * 缓冲（8/60 秒）续播后在后台继续攒，不是靠续播门槛。
          */
-        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 3_000
+        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 4_000
 
         /**
          * P7：SSLContext 只建一次：首次建时 SSLContext.init 配全新
