@@ -38,3 +38,31 @@ internal fun migrateLegacyHost(host: String): String {
         else -> host
     }
 }
+
+/**
+ * 直播源地址迁移（2026-12-28）：已断开的 vod 子域名（dpdns/win 两种
+ * 写法）与旧默认 live dpdns/live.m3u 改到 workers.dev 主源；
+ * 用户自填的其他地址不动（只先做旧域名迁移）。
+ */
+internal fun migrateIptvSourceUrl(url: String): String {
+    val migrated = migrateLegacyDomain(url)
+    val host = migrated.substringAfter("://", "")
+        .substringBefore('/').substringBefore('?').substringBefore('#')
+        .substringAfter('@').substringBefore(':').lowercase()
+    return when {
+        host == "vod.ciweihaha.dpdns.org" -> Constants.IPTV_SOURCE_URL
+        migrated == Constants.IPTV_SOURCE_URL_BACKUP -> Constants.IPTV_SOURCE_URL
+        else -> migrated
+    }
+}
+
+/**
+ * 直播源候选（备用切换）：自家主/备/坏源地址按 [主, 备] 顺序试，
+ * 主源恢复后下次仍先试主源；用户自填地址只试它自己。
+ */
+internal fun iptvSourceCandidates(url: String): List<String> =
+    if (migrateIptvSourceUrl(url) == Constants.IPTV_SOURCE_URL) {
+        listOf(Constants.IPTV_SOURCE_URL, Constants.IPTV_SOURCE_URL_BACKUP)
+    } else {
+        listOf(url)
+    }

@@ -2,6 +2,9 @@ package top.yogiczy.mytv.ui.utils
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.data.utils.iptvSourceCandidates
+import top.yogiczy.mytv.data.utils.migrateIptvSourceUrl
 import top.yogiczy.mytv.data.utils.migrateLegacyDomain
 import top.yogiczy.mytv.data.utils.migrateLegacyHost
 
@@ -67,5 +70,41 @@ class LegacyDomainMigrationTest {
         assertEquals("ciweihaha.dpdns.org", migrateLegacyHost("ciweihaha.win"))
         assertEquals("example.com", migrateLegacyHost("example.com"))
         assertEquals("ciweihaha.win.evil.com", migrateLegacyHost("ciweihaha.win.evil.com"))
+    }
+
+    @Test
+    fun `断开 vod 子域名与旧默认直播源改到 workers dev 主源`() {
+        assertEquals(
+            Constants.IPTV_SOURCE_URL,
+            migrateIptvSourceUrl("https://vod.ciweihaha.dpdns.org/live.m3u"),
+        )
+        assertEquals(
+            Constants.IPTV_SOURCE_URL,
+            migrateIptvSourceUrl("https://vod.ciweihaha.win/live.m3u"),
+        )
+        assertEquals(
+            Constants.IPTV_SOURCE_URL,
+            migrateIptvSourceUrl(Constants.IPTV_SOURCE_URL_BACKUP),
+        )
+        assertEquals(
+            "https://example.com/live.m3u",
+            migrateIptvSourceUrl("https://example.com/live.m3u"),
+        )
+    }
+
+    @Test
+    fun `直播源候选主备顺序且自填源不换`() {
+        assertEquals(
+            listOf(Constants.IPTV_SOURCE_URL, Constants.IPTV_SOURCE_URL_BACKUP),
+            iptvSourceCandidates(Constants.IPTV_SOURCE_URL),
+        )
+        assertEquals(
+            listOf(Constants.IPTV_SOURCE_URL, Constants.IPTV_SOURCE_URL_BACKUP),
+            iptvSourceCandidates("https://vod.ciweihaha.dpdns.org/live.m3u"),
+        )
+        assertEquals(
+            listOf("https://example.com/live.m3u"),
+            iptvSourceCandidates("https://example.com/live.m3u"),
+        )
     }
 }

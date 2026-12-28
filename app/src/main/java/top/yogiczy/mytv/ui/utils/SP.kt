@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import top.yogiczy.mytv.data.entities.decodeRecentChannels
 import top.yogiczy.mytv.data.entities.encodeRecentChannels
 import top.yogiczy.mytv.data.utils.Constants
+import top.yogiczy.mytv.data.utils.migrateIptvSourceUrl
 import top.yogiczy.mytv.data.utils.migrateLegacyDomain
 import top.yogiczy.mytv.data.utils.migrateLegacyHost
 import top.yogiczy.mytv.utils.StoredValue
@@ -194,7 +195,7 @@ object SP {
 
     /** 直播源 url */
     var iptvSourceUrl: String
-        get() = migrateLegacyDomain(
+        get() = migrateIptvSourceUrl(
             (sp.getString(KEY.IPTV_SOURCE_URL.name, "")
                 ?: "").ifBlank { Constants.IPTV_SOURCE_URL }
         )

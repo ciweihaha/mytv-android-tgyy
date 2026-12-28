@@ -15,9 +15,19 @@ object Constants {
     const val APP_REPO = "https://github.com/ciweihaha/mytv-android-tgyy"
 
     /**
-     * IPTV源地址
+     * IPTV源地址（2026-12-28：vod 子域名断开后默认源改走 workers.dev，
+     * 不依赖 dpdns 子域名；天光无点播功能，直播列表走 iptv-live 的
+     * workers.dev 地址，点播 okys-agg 地址见 TV/Orion 两端。
+     * 拉取失败自动切备源，见 IptvRepository.fetchWithFallback）
      */
-    const val IPTV_SOURCE_URL = "https://live.ciweihaha.dpdns.org/live.m3u"
+    const val IPTV_SOURCE_URL = "https://iptv-live.208526382.workers.dev/live.m3u"
+
+    /** IPTV备源地址：主源拉取失败/内容无效时自动切换（原默认，实测可用） */
+    const val IPTV_SOURCE_URL_BACKUP = "https://live.ciweihaha.dpdns.org/live.m3u"
+
+    /** 点播配置主/备（记录用：本 App 无点播入口，与 TV/Orion 同口径） */
+    const val VOD_CONFIG_URL = "https://okys-agg.208526382.workers.dev/vod.json"
+    const val VOD_CONFIG_URL_BACKUP = "https://live.ciweihaha.dpdns.org/vod.json"
 
     /**
      * IPTV源缓存时间（毫秒）

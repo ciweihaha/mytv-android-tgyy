@@ -11,6 +11,7 @@ import top.yogiczy.mytv.data.repositories.iptv.parser.DefaultIptvParser
 import top.yogiczy.mytv.data.repositories.iptv.parser.IptvParser
 import top.yogiczy.mytv.data.utils.HttpStatusException
 import top.yogiczy.mytv.data.utils.buildGetRequest
+import top.yogiczy.mytv.data.utils.iptvSourceCandidates
 import top.yogiczy.mytv.data.utils.migrateLegacyDomain
 import top.yogiczy.mytv.data.utils.sharedHttpClient
 import top.yogiczy.mytv.utils.Logger
@@ -57,6 +58,28 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
     }
 
     /**
+     * 备用切换（2026-12-28）：自家默认源按 [workers.dev 主源, dpdns
+     * 备源] 顺序拉，主源失败或内容无效（200 错误页/0 频道）自动切
+     * 备源；用户自填源只有一个候选，行为不变。存量地址不改写成备源，
+     * 主源恢复后下次仍先试主源。
+     */
+    private suspend fun fetchWithFallback(sourceUrl: String): String {
+        var lastError: Exception? = null
+        for (candidate in iptvSourceCandidates(sourceUrl)) {
+            try {
+                val data = fetchSource(candidate)
+                if (isValidIptvSource(candidate, data)) return data
+                lastError = Exception("直播源内容无效：$candidate")
+                log.e("直播源内容无效，切备源", lastError)
+            } catch (ex: Exception) {
+                lastError = ex
+                log.e("直播源拉取失败，切备源: $candidate", ex)
+            }
+        }
+        throw lastError ?: Exception("获取远程直播源失败，请检查网络连接")
+    }
+
+    /**
      * 获取直播源分组列表
      */
     suspend fun getIptvGroupList(
@@ -78,7 +101,7 @@ class IptvRepository : FileCacheRepository("iptv.txt") {
                 validate = { isValidIptvSource(sourceUrl, it) },
                 cacheKey = sourceUrl,
             ) {
-                fetchSource(sourceUrl)
+                fetchWithFallback(sourceUrl)
             }
 
             // 解析是纯 CPU 计算：调用方在 viewModelScope（主线程），大直播源下
