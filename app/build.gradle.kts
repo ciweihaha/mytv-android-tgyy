@@ -31,8 +31,8 @@ android {
         applicationId = "top.yogiczy.mytv"
         minSdk = 24
         targetSdk = 37
-        versionCode = 61
-        versionName = "2.2.68"
+        versionCode = 62
+        versionName = "2.2.69"
 
         vectorDrawables {
             useSupportLibrary = true
